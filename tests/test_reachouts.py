@@ -122,6 +122,18 @@ class QaSummaryTests(unittest.TestCase):
                                   "  - **[Chat 1](<https://example.invalid/1>)**: Gen Rec.\n"
                                   "  - **[Chat 2](<https://example.invalid/2>)**: Repetition.")
 
+    def test_weekly_length_limit_excludes_the_qa_summary(self):
+        long_summary = "  - **QA Summary**:\n" + "\n".join(f"    - **[Chat {i}](<https://e.x/{i}>)**: " + "f" * 300 for i in range(11))
+        body = "**Quality Assurance**: 5 of 8.\n- Missed.\n" + long_summary + "\n\n**AST**: 2\n- Good."
+        self.assertGreater(len(body), MAX_BODY)
+        _, errors = validate_row(queue_row(reachout_type="Weekly performance", message_body=body), CONFIG, utcnow())
+        self.assertEqual(errors, [])
+        _, errors = validate_row(queue_row(reachout_type="Agent behaviors", message_body=body), CONFIG, utcnow())
+        self.assertEqual(len(errors), 1)
+        _, errors = validate_row(queue_row(reachout_type="Weekly performance", message_body=body + "x" * MAX_BODY),
+                                 CONFIG, utcnow())
+        self.assertIn("without the QA summary", errors[0])
+
     def test_body_without_summary_is_unchanged(self):
         self.assertEqual(split_qa_summary("Great week."), ("Great week.", None))
 

@@ -37,6 +37,7 @@ def is_example(value: str) -> bool:
 
 MAX_TITLE = 150
 MAX_BODY = 3500
+MAX_QA_SUMMARY = 4000  # weekly QA summary, posted in the thread as its own embed (Discord allows 4096)
 MAX_URLS = 5
 MAX_URL = 400  # with MAX_TITLE, MAX_BODY and five "[Link N](…)" links, the card stays under 6000
 MAX_EXTERNAL_ID = 200
@@ -365,8 +366,14 @@ def validate_row(row: dict, config: ReachoutConfig, now: datetime) -> tuple[Payl
     body = (row.get("message_body") or "").strip()
     if not body:
         errors.append("message_body is required.")
-    elif len(body) > MAX_BODY:
-        errors.append(f"message_body is {len(body)} characters; the limit is {MAX_BODY}.")
+    else:
+        # Weekly: the QA summary is posted in the thread, so each part has its own limit.
+        card, summary = split_qa_summary(body) if reachout_type == WEEKLY else (body, None)
+        if len(card) > MAX_BODY:
+            what = "message_body without the QA summary" if summary else "message_body"
+            errors.append(f"{what} is {len(card)} characters; the limit is {MAX_BODY}.")
+        if summary and len(summary) > MAX_QA_SUMMARY:
+            errors.append(f"The QA summary is {len(summary)} characters; the limit is {MAX_QA_SUMMARY}.")
     urls = split_urls(row.get("reference_urls") or "")
     if len(urls) > MAX_URLS:
         errors.append(f"reference_urls has {len(urls)} links; the limit is {MAX_URLS}.")
