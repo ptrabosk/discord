@@ -12,6 +12,7 @@ import discord
 
 from reachouts import views
 from reachouts.domain import (
+    split_qa_summary,
     ACK_REQUIRED_TYPES,
     MAX_BODY,
     MAX_TITLE,
@@ -99,6 +100,30 @@ def queue_row(**overrides):
         "due_at_override": "",
     }
     return row | overrides
+
+
+WEEKLY_BODY = (
+    "**Quality Assurance**: 17 passes out of 20 audits.\n\n"
+    "- You narrowly missed a passing QA score last week.\n"
+    "  - **QA Summary**:\n"
+    "    - **[Chat 1](<https://example.invalid/1>)**: Gen Rec.\n"
+    "    - **[Chat 2](<https://example.invalid/2>)**: Repetition.\n"
+    "\n**Average Send Time**: 1.9 minutes\n\n- Amazing job on AST!"
+)
+
+
+class QaSummaryTests(unittest.TestCase):
+    def test_summary_block_is_split_out_and_dedented(self):
+        body, summary = split_qa_summary(WEEKLY_BODY)
+        self.assertEqual(body, "**Quality Assurance**: 17 passes out of 20 audits.\n\n"
+                               "- You narrowly missed a passing QA score last week.\n"
+                               "\n**Average Send Time**: 1.9 minutes\n\n- Amazing job on AST!")
+        self.assertEqual(summary, "- **QA Summary**:\n"
+                                  "  - **[Chat 1](<https://example.invalid/1>)**: Gen Rec.\n"
+                                  "  - **[Chat 2](<https://example.invalid/2>)**: Repetition.")
+
+    def test_body_without_summary_is_unchanged(self):
+        self.assertEqual(split_qa_summary("Great week."), ("Great week.", None))
 
 
 class ValidationTests(unittest.TestCase):
@@ -692,6 +717,17 @@ class ResponseTests(WorkflowBase):
         self.assertEqual((sent["embed"].title, sent["embed"].fields, sent["embed"].footer.text),
                          ("Tone in chat", [], None))
         self.assertIsNone(self.repo.get(rid)["thread_id"])
+
+    async def test_weekly_qa_summary_is_posted_in_a_thread_not_the_card(self):
+        _, rid = await self.deliver(reachout_type="Weekly performance", message_body=WEEKLY_BODY)
+        body, summary = split_qa_summary(WEEKLY_BODY)
+        card = self.bot.channels[CHANNEL_ID].sent
+        self.assertEqual(len(card), 1)
+        self.assertEqual(card[0].kwargs["embed"].description, body)
+        thread = self.thread(rid)
+        self.assertEqual([m.kwargs["embed"].description for m in thread.sent], [summary])
+        await self.service.job_dispatch({"id": 0, "ref_id": rid, "in_flight": 0})
+        self.assertEqual(len(thread.sent), 1)
 
     async def test_additional_weekly_submissions_are_distinct_and_each_notifies(self):
         _, rid = await self.deliver(reachout_type="Weekly performance")

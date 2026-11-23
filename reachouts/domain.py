@@ -485,3 +485,27 @@ def evaluate_agent_row(row: dict, roster_record: dict | None, verified_discord_i
         reason = "active is FALSE." if not active else "The Discord Access roster marks this email inactive."
         return values | {"directory_status": "INACTIVE", "directory_error": reason}
     return values
+
+
+_QA_SUMMARY = re.compile(r"^(\s*)[-*]\s*\*\*QA Summary\*\*", re.IGNORECASE)
+
+
+def split_qa_summary(body: str) -> tuple[str, str | None]:
+    """Split a weekly body into (body without it, QA summary block or None).
+
+    The block is the "**QA Summary**" bullet plus the lines indented under it; it
+    is posted in the reachout's thread instead of the card.
+    """
+    lines = body.split("\n")
+    for start, line in enumerate(lines):
+        match = _QA_SUMMARY.match(line)
+        if not match:
+            continue
+        indent = len(match.group(1).expandtabs(4))
+        end = start + 1
+        while end < len(lines) and lines[end].strip() and len(lines[end].expandtabs(4)) - len(lines[end].expandtabs(4).lstrip()) > indent:
+            end += 1
+        block = [l.expandtabs(4)[indent:] for l in lines[start:end]]
+        rest = lines[:start] + lines[end:]
+        return "\n".join(rest).rstrip(), "\n".join(block)
+    return body, None

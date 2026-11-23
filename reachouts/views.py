@@ -13,6 +13,7 @@ from reachouts.domain import (
     MAX_RESPONSE,
     REACHOUT_TYPES,
     WEEKLY,
+    split_qa_summary,
     Payload,
     discord_time,
     local_text,
@@ -65,10 +66,21 @@ def _when(value, tz) -> str:
 
 FOOTER = "Respond with the button below, not in the thread. Typing is disabled."
 
+def card_body(payload: Payload) -> str:
+    """Weekly cards leave out the QA summary; it is posted in the thread."""
+    if payload.reachout_type != WEEKLY:
+        return payload.message_body
+    return split_qa_summary(payload.message_body)[0]
+
+
+def qa_summary_embed(payload: Payload, summary: str) -> discord.Embed:
+    return discord.Embed(description=summary, color=COLORS.get(payload.reachout_type, discord.Color.blurple()))
+
+
 def reachout_embed(rec: dict, payload: Payload, tz, pending: dict | None, *, due_preview=None) -> discord.Embed:
     embed = discord.Embed(
         title=clip(payload.title, 256),
-        description=payload.message_body,
+        description=card_body(payload),
         color=COLORS.get(payload.reachout_type, discord.Color.blurple()),
     )
     # Links show as "Link 1", "Link 2", …; packed into as few fields as Discord's 1024-character limit allows.

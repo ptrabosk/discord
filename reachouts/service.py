@@ -27,6 +27,7 @@ from reachouts.domain import (
     REACHOUT_TYPES,
     DUE_AFTER_DAYS,
     WEEKLY,
+    split_qa_summary,
     Payload,
     ReachoutConfig,
     add_business_days,
@@ -981,8 +982,11 @@ class ReachoutService:
         now = utcnow()
         rec = self.repo.get(job["ref_id"])
         if rec["dispatch_state"] == "DELIVERED":
-            if not rec["thread_id"] and rec["reachout_type"] != WEEKLY:
-                await self.ensure_thread(rec)
+            if rec["reachout_type"] != WEEKLY:
+                if not rec["thread_id"]:
+                    await self.ensure_thread(rec)
+            else:
+                await self.post_qa_summary(job, rec)
             return
         if rec["dispatch_state"] not in ("QUEUED", "SENDING"):
             return
@@ -1008,7 +1012,7 @@ class ReachoutService:
                                "due_at": iso(due)}
         # The reachout card shows no ID, so a retry recognizes its own earlier post by content and time.
         def posted_earlier(message, embed):
-            return (embed.title == views.clip(payload.title, 256) and embed.description == payload.message_body
+            return (embed.title == views.clip(payload.title, 256) and embed.description == views.card_body(payload)
                     and message.created_at >= basis)
 
         message = await self.send_once(
@@ -1022,6 +1026,20 @@ class ReachoutService:
                                  delivered_at=message.created_at, due_at=due, due_note=note, now=utcnow())
         if payload.reachout_type != WEEKLY:
             await self.ensure_thread(self.repo.get(rec["reachout_id"]))
+        else:
+            await self.post_qa_summary(job, self.repo.get(rec["reachout_id"]))
+
+    async def post_qa_summary(self, job: dict, rec: dict):
+        """Weekly performance: the QA summary goes in the card's thread, once."""
+        payload = Payload.from_json(rec["snapshot_json"])
+        summary = split_qa_summary(payload.message_body)[1]
+        if not summary or not rec["message_id"]:
+            return
+        thread = await self.ensure_thread(rec)
+        if await self.find_marker(thread, lambda message, embed: embed.description == summary):
+            return
+        await self.send_once(job, thread, lambda message, embed: embed.description == summary,
+                             embed=views.qa_summary_embed(payload, summary), allowed_mentions=views.NO_MENTIONS)
 
     async def job_update_original(self, job: dict):
         rec = self.repo.get(job["ref_id"])
