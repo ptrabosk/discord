@@ -2,7 +2,8 @@ import json
 import unittest
 from pathlib import Path
 
-from bot.applications import parse_hours
+from bot.applications import parse_hours, can_use_wgshifts, is_link, wgshifts_allowed_emails
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -17,6 +18,27 @@ class ParseHoursTests(unittest.TestCase):
         for value in ["", "0", "169", "1000", "40.5", "forty", "-5", "+5", "40 hours", "1e2"]:
             with self.subTest(value=value):
                 self.assertIsNone(parse_hours(value))
+
+
+class WgShiftsAccessTests(unittest.TestCase):
+    def test_parses_comma_separated_emails(self):
+        self.assertEqual(wgshifts_allowed_emails(" A@x.com, b@x.com ,,"), {"a@x.com", "b@x.com"})
+        self.assertEqual(wgshifts_allowed_emails(""), set())
+
+    def test_allows_only_verified_users_with_a_listed_email(self):
+        with mock.patch("bot.applications.get_verified_user", return_value=(1, "A@X.com", "", None)):
+            self.assertTrue(can_use_wgshifts(1, "a@x.com"))
+            self.assertFalse(can_use_wgshifts(1, "b@x.com"))
+        with mock.patch("bot.applications.get_verified_user", return_value=None):
+            self.assertFalse(can_use_wgshifts(1, "a@x.com"))
+
+
+class IsLinkTests(unittest.TestCase):
+    def test_accepts_one_http_link_only(self):
+        self.assertTrue(is_link(" https://youtu.be/abc "))
+        for value in ["", "youtu.be/abc", "https://a.com https://b.com", "ftp://x"]:
+            with self.subTest(value=value):
+                self.assertFalse(is_link(value))
 
 
 class ApplicationChannelConfigTests(unittest.TestCase):

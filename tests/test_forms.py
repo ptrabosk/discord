@@ -94,6 +94,20 @@ class DatetimeTests(unittest.TestCase):
         self.assertEqual(start_et.date(), end_et.date())
         self.assertEqual(end_et.hour, 17)
 
+    def test_midnight_end_is_the_next_day(self):
+        state = FormState(
+            form_type="when_i_work",
+            form_subtype="timesheet_adjustment",
+            start_date=date(2026, 9, 19),
+            start_hour=16,
+            start_minute=0,
+            end_hour=0,
+            end_minute=0,
+        )
+        _, _, end_et, _ = form_datetimes(state)
+        self.assertEqual(end_et.date(), date(2026, 9, 20))
+        self.assertEqual((end_et.hour, end_et.minute), (0, 0))
+
     def test_nonexistent_dst_time_is_rejected(self):
         with self.assertRaisesRegex(ValueError, "daylight saving"):
             local_datetime(date(2026, 3, 8), 2, 15)

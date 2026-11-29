@@ -92,6 +92,12 @@ Share the access-roster Sheet with the service-account email from `credentials.j
 
 Anyone in the server can run `/apply`. It opens a short form (Name, Available hours per week, optional Previous experience). Available hours must be a whole number from 1 to 168. A valid submission is posted to `#wg-apps` with the applicant's mention and display name. Nothing is written to Sheets.
 
+## White Glove shift requests (`/wgshifts`)
+
+Only verified members whose email is listed in `WGSHIFTS_ALLOWED_EMAILS` (comma-separated, in `.env`; restart after changing) can run `/wgshifts`. It opens one paragraph box for the shifts they want, and the request is posted to `#wg-apps`. Nothing is written to Sheets.
+
+`/wgvideos` uses the same email list. It opens **Video Submissions** with two link boxes, **Without AI** and **With AI** (one http(s) link each), and posts both to `#wg-apps`.
+
 ## Agent forms
 
 Verified agents start Timesheet Adjustments, Emergency Shift Releases, and Qs & Feedback

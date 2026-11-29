@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass
-from datetime import date, datetime, time, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -195,8 +195,11 @@ def form_datetimes(state: FormState) -> tuple[datetime, datetime, datetime | Non
     if state.form_subtype == "timesheet_adjustment":
         if state.end_hour is None or state.end_minute is None:
             raise ValueError("An end time is required.")
-        # ponytail: the end date is the selected start date; only its time varies.
-        end_et, end_utc = local_datetime(state.start_date, state.end_hour, state.end_minute)
+        # The end date is the selected start date, except 12:00 AM, which is midnight at the end of that day.
+        end_day = state.start_date
+        if (state.end_hour, state.end_minute) == (0, 0):
+            end_day += timedelta(days=1)
+        end_et, end_utc = local_datetime(end_day, state.end_hour, state.end_minute)
         if end_et <= start_et:
             raise ValueError("End time must be after start time.")
         return start_et, start_utc, end_et, end_utc

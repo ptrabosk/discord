@@ -230,7 +230,7 @@ class MessageModal(discord.ui.Modal):
             self.shift_date_input = self._short_input("Shift date (MM/DD/YYYY)", "Example: 11/10/2026 (ET)", 10)
             self.start_time_input = self._short_input("Start time (hh:mm AM/PM)", "Example: 09:00 AM (ET)", 8)
         if state.form_subtype == "timesheet_adjustment":
-            self.end_time_input = self._short_input("End time (hh:mm AM/PM)", "Example: 05:30 PM (ET)", 8)
+            self.end_time_input = self._short_input("End time (hh:mm AM/PM)", "Example: 05:30 PM (ET); 12:00 AM = midnight", 8)
         self.message_input = discord.ui.TextInput(
             label=fields["question"],
             placeholder=fields["placeholder"],
