@@ -49,14 +49,6 @@ def load_form_config(path: Path = CONFIG_PATH) -> dict:
             raise ValueError(f"forms.json {key} answers must be unique nonempty text under 100 characters")
         if len(options) != len(set(options)):
             raise ValueError(f"forms.json {key} answers must be unique")
-    start_hours = config["start_hours"]
-    if (
-        not isinstance(start_hours, list)
-        or not 1 <= len(start_hours) <= 25
-        or any(type(hour) is not int or not 0 <= hour <= 23 for hour in start_hours)
-        or len(start_hours) != len(set(start_hours))
-    ):
-        raise ValueError("forms.json start_hours must be 1–25 unique hours from 0 to 23")
     for names in (config["form_names"], config["when_i_work_names"]):
         if any(not isinstance(label, str) or not 1 <= len(label) <= 100 for label in names.values()):
             raise ValueError("forms.json choice labels must be 1–100 characters")
@@ -71,7 +63,6 @@ def load_form_config(path: Path = CONFIG_PATH) -> dict:
 FORM_CONFIG = load_form_config()
 CATEGORIES = tuple(FORM_CONFIG["categories"])
 ADJUSTMENT_TYPES = tuple(FORM_CONFIG["adjustment_types"])
-START_HOURS = tuple(FORM_CONFIG["start_hours"])
 
 FORM_TABS = {
     ("when_i_work", "timesheet_adjustment"): "WIW Timesheet Adjustments",
@@ -176,8 +167,6 @@ def allowed_actions(form_type: str, form_subtype: str | None) -> tuple[str, ...]
 
 
 def local_datetime(day: date, hour: int, minute: int) -> tuple[datetime, datetime]:
-    if minute not in {0, 15, 30, 45}:
-        raise ValueError("Time must use a 15-minute increment.")
     naive = datetime.combine(day, time(hour=hour, minute=minute))
     local = naive.replace(tzinfo=EASTERN)
     round_trip = local.astimezone(timezone.utc).astimezone(EASTERN).replace(tzinfo=None)
@@ -189,8 +178,6 @@ def local_datetime(day: date, hour: int, minute: int) -> tuple[datetime, datetim
 def form_datetimes(state: FormState) -> tuple[datetime, datetime, datetime | None, datetime | None]:
     if state.start_date is None or state.start_hour is None or state.start_minute is None:
         raise ValueError("A start date and time are required.")
-    if state.start_hour not in START_HOURS or state.start_minute != 0:
-        raise ValueError("Choose one of the available start times.")
     start_et, start_utc = local_datetime(state.start_date, state.start_hour, state.start_minute)
     if state.form_subtype == "timesheet_adjustment":
         if state.end_hour is None or state.end_minute is None:

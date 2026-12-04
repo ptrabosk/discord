@@ -286,6 +286,7 @@ class ModalAcknowledgementTests(unittest.IsolatedAsyncioTestCase):
                 self.assertLogs(onboarding.log, "WARNING"):
             await modal.on_submit(self.interaction([]))
         self.assertIsNotNone(database.get_verified_user(42))
+        sheet.mark_verified.assert_called_once_with(EMAIL, 42)
 
     async def test_the_code_step_offers_a_different_email(self):
         from bot import onboarding

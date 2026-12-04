@@ -28,7 +28,6 @@
     "Incorrect end time",
     "Other"
   ],
-  "start_hours": [8, 10, 12, 14, 16, 18, 20, 22],
   "prompts": {
     "form_type": "Choose a form type.",
     "when_i_work": "Form",

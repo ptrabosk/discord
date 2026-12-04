@@ -15,7 +15,6 @@ from forms.domain import (
     CATEGORIES,
     EASTERN,
     FORM_CONFIG,
-    START_HOURS,
     form_datetimes,
     load_form_config,
     local_datetime,
@@ -112,14 +111,14 @@ class DatetimeTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "daylight saving"):
             local_datetime(date(2026, 3, 8), 2, 15)
 
-    def test_start_time_must_be_one_of_the_configured_whole_hours(self):
-        state = FormState("when_i_work", "emergency_shift_release", start_date=date(2026, 9, 19))
-        state.start_hour, state.start_minute = 9, 0
-        with self.assertRaisesRegex(ValueError, "available start times"):
-            form_datetimes(state)
-        state.start_hour, state.start_minute = 8, 15
-        with self.assertRaisesRegex(ValueError, "available start times"):
-            form_datetimes(state)
+    def test_any_clock_time_is_accepted(self):
+        state = FormState("when_i_work", "timesheet_adjustment", start_date=date(2026, 11, 30),
+                          start_hour=9, start_minute=0, end_hour=17, end_minute=7)
+        start_et, _, end_et, _ = form_datetimes(state)
+        self.assertEqual((start_et.hour, end_et.hour, end_et.minute), (9, 17, 7))
+        release = FormState("when_i_work", "emergency_shift_release", start_date=date(2026, 9, 19),
+                            start_hour=7, start_minute=43)
+        self.assertEqual(form_datetimes(release)[0].minute, 43)
 
 
 class ValidationTests(unittest.TestCase):
@@ -153,11 +152,6 @@ class ValidationTests(unittest.TestCase):
             changed["categories"] = ["duplicate", "duplicate"]
             path.write_text(json.dumps(changed), encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "unique"):
-                load_form_config(path)
-            changed["categories"] = FORM_CONFIG["categories"]
-            changed["start_hours"] = [8, 8]
-            path.write_text(json.dumps(changed), encoding="utf-8")
-            with self.assertRaisesRegex(ValueError, "start_hours"):
                 load_form_config(path)
 
     def test_employee_confirmation_hides_internal_delivery_details(self):
@@ -401,9 +395,8 @@ class SubmitTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_timesheet_adjustment_records_both_times(self):
         state = FormState("when_i_work", "timesheet_adjustment", adjustment_type="Missed clock-in",
-                          start_date=date(2026, 7, 15), start_hour=START_HOURS[0], start_minute=0, end_hour=START_HOURS[0] + 2, end_minute=30)
+                          start_date=date(2026, 7, 15), start_hour=8, start_minute=0, end_hour=10, end_minute=30)
         row = await self.service.submit(self.interaction(), state, "Forgot to clock in")
-        self.assertEqual(START_HOURS[0], 8)
         self.assertEqual(row["start_time_utc"], "2026-07-15T12:00:00+00:00")
         self.assertEqual(row["end_time_et"], "2026-07-15T10:30:00-04:00")
         self.assertEqual(row["adjustment_type"], "Missed clock-in")

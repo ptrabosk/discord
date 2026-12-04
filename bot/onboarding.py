@@ -188,7 +188,7 @@ class CodeModal(discord.ui.Modal, title="Enter Verification Code"):
         save_verified_user(interaction.user.id, email)
         delete_code(interaction.user.id)
         try:
-            if not await asyncio.to_thread(self.sheet.mark_verified, email):
+            if not await asyncio.to_thread(self.sheet.mark_verified, email, interaction.user.id):
                 log.warning("No Access row matched %s when setting Verified", _mask(email))
         except Exception:
             # The local verified-user record is the source of truth; the sheet cell is a convenience.

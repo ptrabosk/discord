@@ -71,9 +71,9 @@ its category's permissions), and `read_only` (a channel in a public category tha
 
 Create a worksheet named `Discord Access` with these headers:
 
-Email | Attentive Email | Concierge Email | First Name | Team Lead Email | Last Name | Active | Professional Services | White Glove | Growth Strategy | Order Operations | Fashion Nova | Concierge | Workflows | Leadership | QA | Verified
+Email | Attentive Email | Concierge Email | First Name | Team Lead Email | Last Name | Active | Professional Services | White Glove | Growth Strategy | Order Operations | Fashion Nova | Concierge | Workflows | Leadership | QA | Verified | Discord User ID
 
-The bot finds columns by header name, so column letters can change. `Attentive Email` and `Concierge Email` are optional; disputes and timesheet adjustments use `Concierge Email` and fall back to the personal email when it is blank. The bot sets `Verified` to TRUE when a person completes Verify Personal Email. Verify Personal Email matches only the `Email` column, and access sync does the same. If an agent's `Email` changes, the next access sync removes their managed roles until they verify again with the new address. An address that is not on an active row, or that is already linked to another Discord account, is refused; each refusal is logged and written to `audit_log` with its reason.
+The bot finds columns by header name, so column letters can change. `Attentive Email` and `Concierge Email` are optional; disputes and timesheet adjustments use `Concierge Email` and fall back to the personal email when it is blank. The bot sets `Verified` to TRUE when a person completes Verify Personal Email. `Discord User ID` is optional; when present, the bot writes the verified account's ID there and clears it whenever the verification is reset. Run `backfill-verified` once after adding the column to fill it for people who verified earlier. Verify Personal Email matches only the `Email` column, and access sync does the same. If an agent's `Email` changes, the next access sync removes their managed roles until they verify again with the new address. An address that is not on an active row, or that is already linked to another Discord account, is refused; each refusal is logged and written to `audit_log` with its reason.
 
 Boolean access fields accept TRUE/YES/1/X.
 
@@ -117,7 +117,6 @@ Edit [`config/forms.json`](config/forms.json), then restart the bot. It contains
 - `when_i_work_names`: the two When I Work choices.
 - `categories`: the Question, Concern, and Feedback category answers.
 - `adjustment_types`: the Timesheet Adjustment type answers.
-- `start_hours`: available start times as 24-hour numbers (for example, `14` shows as `2pm`).
 - `prompts`: the wording shown at each selection step.
 - `message_fields`: each form's modal title, required paragraph question, and placeholder.
 
@@ -164,7 +163,7 @@ type and reference, not agent messages or credentials. An agent is told about de
 only if both the review-channel post and Sheets write fail. Existing launcher buttons and reviewer
 buttons survive bot restarts.
 
-Timesheet Adjustments and Emergency Shift Releases open one modal with typed fields in New York time: the shift date as `MM/DD/YYYY` (within `FORM_DATE_PAST_DAYS` and `FORM_DATE_FUTURE_DAYS`, default 30 each way), the start time as `hh:mm AM/PM`, and for timesheets the end time as `hh:mm AM/PM` on the same date. Start times must be one of `start_hours` in `config/forms.json` on the hour; end times must fall on a `00`, `15`, `30`, or `45` minute. Local datetimes use `America/New_York` and are stored in both ET and UTC.
+Timesheet Adjustments and Emergency Shift Releases open one modal with typed fields in New York time: the shift date as `MM/DD/YYYY` (within `FORM_DATE_PAST_DAYS` and `FORM_DATE_FUTURE_DAYS`, default 30 each way), the start time as `hh:mm AM/PM`, and for timesheets the end time as `hh:mm AM/PM` on the same date. Any clock time is accepted. Local datetimes use `America/New_York` and are stored in both ET and UTC.
 
 Disputes open one modal with a required Message ID and Dispute Reasoning. Working Location opens
 one modal with required Start Date, End Date, and New Location. Both dates must be `MM/DD/YYYY`, real

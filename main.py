@@ -19,6 +19,7 @@ from reachouts.views import register_reachouts
 from scheduling.config import load_config, scheduling_enabled
 from scheduling.views import register_scheduling
 from scheduling.wiw import WiwClient
+from bot.shift_releases import ShiftReleasePoster, register_shift_releases, shift_releases_enabled
 
 load_dotenv()
 
@@ -31,13 +32,13 @@ if not TOKEN or not GUILD_ID:
     raise RuntimeError("Set DISCORD_BOT_TOKEN and DISCORD_GUILD_ID in .env")
 
 def _load_scheduling():
-    """The /schedule WIW client, or None when it is not configured or its config is broken (logged)."""
+    """The /addschedule WIW client, or None when it is not configured or its config is broken (logged)."""
     if not scheduling_enabled():
         return None
     try:
         return WiwClient(load_config())
     except Exception:
-        logging.getLogger(__name__).exception("config/scheduling.json is invalid; /schedule is disabled")
+        logging.getLogger(__name__).exception("config/scheduling.json is invalid; /addschedule is disabled")
         return None
 
 intents = discord.Intents.default()
@@ -51,6 +52,7 @@ class OpsBot(commands.Bot):
         self.forms = FormsService(self, self.sheet)
         self.reachouts = ReachoutService(self, self.sheet) if reachouts_enabled() else None
         self.scheduling = _load_scheduling()
+        self.shift_releases = ShiftReleasePoster(self, self.sheet.client) if shift_releases_enabled() else None
 
     async def setup_hook(self):
         self.add_view(VerifyView(self.sheet))
@@ -61,6 +63,8 @@ class OpsBot(commands.Bot):
             register_reachouts(self, self.reachouts)
         if self.scheduling:
             register_scheduling(self, self.scheduling)
+        if self.shift_releases:
+            register_shift_releases(self, self.shift_releases)
         guild_obj = discord.Object(id=GUILD_ID)
         self.tree.copy_global_to(guild=guild_obj)
         await self.tree.sync(guild=guild_obj)
@@ -82,6 +86,8 @@ async def on_ready():
     if bot.reachouts and not hasattr(bot, "_reachout_loop"):
         bot._reachout_loop = ReachoutLoop(bot, bot.reachouts)
         bot._reachout_loop.loop.start()
+    if bot.shift_releases and not bot.shift_releases.loop.is_running():
+        bot.shift_releases.loop.start()
 
 @bot.event
 async def on_member_remove(member):
@@ -155,9 +161,11 @@ async def run_setup_when_ready():
     await bot.close()
 
 def backfill_verified() -> int:
-    """Set Verified to TRUE on the Access sheet for everyone already in verified_users. Sheets only, no Discord login."""
-    emails = [email for _, email in list_verified_users()]
-    matched = AccessSheet().mark_verified_many(emails)
+    """Set Verified to TRUE (and Discord User ID) on the Access sheet for everyone already in verified_users.
+    Sheets only, no Discord login."""
+    users = list_verified_users()
+    emails = [email for _, email in users]
+    matched = AccessSheet().mark_verified_many(emails, user_ids={email: user_id for user_id, email in users})
     print(f"Verified users: {len(emails)}. Access rows set to TRUE: {matched}. "
           f"Users with no matching Access row: {len(emails) - matched}.")
     return 0
