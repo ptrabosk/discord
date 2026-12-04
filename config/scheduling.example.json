@@ -1,0 +1,34 @@
+{
+  "locations": [
+    {
+      "name": "White Glove",
+      "wiw_location_id": 0,
+      "color": "000000"
+    },
+    {
+      "name": "Email Strategy",
+      "wiw_location_id": 0,
+      "color": "000000"
+    },
+    {
+      "name": "Growth Strategy",
+      "wiw_location_id": 0,
+      "color": "000000"
+    },
+    {
+      "name": "International",
+      "wiw_location_id": 0,
+      "color": "000000"
+    },
+    {
+      "name": "Strategic Design",
+      "wiw_location_id": 0,
+      "color": "000000"
+    },
+    {
+      "name": "Order Operations",
+      "wiw_location_id": 0,
+      "color": "000000"
+    }
+  ]
+}
