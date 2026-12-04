@@ -137,3 +137,22 @@ class SessionTests(unittest.TestCase):
         s.start_session(1, email="a@x.com", wiw_user_id=7, location_name="White Glove", now=0)
         self.assertIsNotNone(s.get_session(1, now=899))
         self.assertIsNone(s.get_session(1, now=901))
+
+
+class ListShiftsTests(unittest.IsolatedAsyncioTestCase):
+    async def test_only_this_users_shifts_on_this_schedule_next_week(self):
+        from scheduling.config import SchedulingConfig
+        from scheduling.wiw import WiwClient
+
+        c = WiwClient(SchedulingConfig(1, 2, "key", "bot@example.com", "pw", ()))
+        mon = "Mon, 07 Dec 2026 09:00:00 -0500"
+        shifts = {"shifts": [
+            {"id": 1, "user_id": 7, "location_id": 3, "start_time": mon, "end_time": mon},
+            {"id": 2, "user_id": 7, "location_id": 4, "start_time": mon, "end_time": mon},  # other schedule
+            {"id": 3, "user_id": 8, "location_id": 3, "start_time": mon, "end_time": mon},  # other user
+            {"id": 4, "user_id": 7, "location_id": 3, "start_time": "Mon, 14 Dec 2026 09:00:00 -0500",
+             "end_time": mon},  # the week after
+        ]}
+        with mock.patch.object(c, "_request", mock.AsyncMock(return_value=shifts)):
+            got = await c.list_shifts(7, 3, date(2026, 12, 7), date(2026, 12, 11))
+        self.assertEqual([s.id for s in got], [1])

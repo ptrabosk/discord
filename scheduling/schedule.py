@@ -45,5 +45,6 @@ def build_summary(schedule: dict[str, TimeRange], dates: dict[str, date], locati
     lines = [f"{dates[d]:%a %d %b}: {r.start}-{r.end} ({_hours(r)})" for d, r in schedule.items()]
     lines.append(f"Schedule: {location_name}")
     if existing_count:
-        lines.append(f"Replaces {existing_count} existing shift{'s' if existing_count != 1 else ''}.")
+        lines.append(f"Replaces {existing_count} existing {location_name} shift{'s' if existing_count != 1 else ''} "
+                     "(other schedules are not touched).")
     return "\n".join(lines)

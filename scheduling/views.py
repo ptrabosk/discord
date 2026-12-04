@@ -221,7 +221,8 @@ async def show_summary(interaction: discord.Interaction, client: WiwClient, sess
     """Screen 4. The interaction is already deferred; this edits the form message."""
     dates = session.dates = next_week_dates(datetime.now(timezone.utc))
     schedule = build_schedule(session.choices, session.custom)
-    existing = await client.list_shifts(session.wiw_user_id, dates["mon"], dates["fri"])
+    location_id = client.config.location(session.location_name).wiw_location_id
+    existing = await client.list_shifts(session.wiw_user_id, location_id, dates["mon"], dates["fri"])
     text = (f"**Your schedule for the week of {dates['mon']:%d %b}**\n"
             + build_summary(schedule, dates, session.location_name, len(existing))
             + "\n\nNothing is sent to When I Work until you press Confirm.")

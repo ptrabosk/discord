@@ -105,17 +105,19 @@ class WiwClient:
                 return WiwUser(int(user["id"]), frozenset(int(x) for x in user.get("locations") or []))
         return None
 
-    async def list_shifts(self, user_id: int, start: date, end: date) -> list[WiwShift]:
-        """The user's shifts starting from `start` through the end of `end` (New York days)."""
+    async def list_shifts(self, user_id: int, location_id: int, start: date, end: date) -> list[WiwShift]:
+        """The user's shifts on one schedule (location), starting from `start` through the end of `end` (New York)."""
         lo = datetime.combine(start, time(), tzinfo=TZ)
         hi = datetime.combine(end + timedelta(days=1), time(), tzinfo=TZ)
-        params = {"start": lo.isoformat(), "end": hi.isoformat(), "user_id": str(user_id), "unpublished": "true"}
+        params = {"start": lo.isoformat(), "end": hi.isoformat(), "user_id": str(user_id),
+                  "location_id": str(location_id), "unpublished": "true"}
         data = await self._request("GET", "/2/shifts", params=params)
         shifts = []
         for raw in data.get("shifts") or []:
             shift = _shift(raw)
-            # Guard: never hand back another user's shift or one outside the window, whatever the API returned.
-            if shift.user_id != user_id:
+            # Guard: never hand back another user's shift, another schedule's shift or one outside the window,
+            # whatever the API returned. Only these shifts are ever replaced.
+            if shift.user_id != user_id or shift.location_id != location_id:
                 continue
             try:
                 begins = parsedate_to_datetime(shift.start)

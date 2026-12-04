@@ -81,7 +81,7 @@ async def confirm_submission(interaction: discord.Interaction, client: WiwClient
         channel = interaction.client.get_channel(config.channel_id) or await interaction.client.fetch_channel(
             config.channel_id
         )
-        existing = await client.list_shifts(session.wiw_user_id, dates["mon"], dates["fri"])
+        existing = await client.list_shifts(session.wiw_user_id, location.wiw_location_id, dates["mon"], dates["fri"])
         post = await channel.send(
             f"**Schedule submission** for the week of {dates['mon']:%d %b}\n**Agent:** {agent_label}\n"
             + build_summary(schedule, dates, location.name, len(existing)),
