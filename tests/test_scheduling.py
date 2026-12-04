@@ -1,4 +1,5 @@
 import unittest
+from unittest import mock
 from datetime import date, datetime, timezone
 
 from scheduling.time import TimeRange, next_week_dates, parse_range_text, parse_time_range, wiw_timestamps
@@ -47,3 +48,28 @@ class ScheduleTests(unittest.TestCase):
             build_schedule(c, {"tue": TimeRange("10:00", "14:00")}),
             {"tue": TimeRange("10:00", "14:00"), "wed": nine_five, "thu": nine_five},
         )
+
+
+class WiwClientTests(unittest.IsolatedAsyncioTestCase):
+    def client(self):
+        from scheduling.config import SchedulingConfig
+        from scheduling.wiw import WiwClient
+
+        return WiwClient(SchedulingConfig(1, 2, "key", "bot@example.com", "pw", ()))
+
+    async def test_email_match_ignores_case_and_spaces(self):
+        c = self.client()
+        users = {"users": [{"id": 7, "email": "agent@example.com"}, {"id": 8, "email": "other@example.com"}]}
+        with mock.patch.object(c, "_request", mock.AsyncMock(return_value=users)):
+            self.assertEqual(await c.find_user_id("  Agent@Example.COM "), 7)
+
+    async def test_create_shift_is_published_with_location_and_color(self):
+        c = self.client()
+        shift = {"shift": {"id": 1, "user_id": 7, "location_id": 3, "start_time": "s", "end_time": "e"}}
+        with mock.patch.object(c, "_request", mock.AsyncMock(return_value=shift)) as req:
+            await c.create_shift(user_id=7, location_id=3, color="cc0000", start="s", end="e")
+        method, path = req.call_args.args
+        body = req.call_args.kwargs["json"]
+        self.assertEqual((method, path), ("POST", "/2/shifts"))
+        self.assertIs(body["published"], True)
+        self.assertEqual((body["color"], body["location_id"], body["user_id"]), ("cc0000", 3, 7))
