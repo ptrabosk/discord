@@ -1,4 +1,4 @@
-"""In-progress /schedule forms, in memory only. One per Discord user; each lasts 15 minutes."""
+"""In-progress /addschedule forms, in memory only. One per Discord user; each lasts 15 minutes."""
 import time
 from dataclasses import dataclass, field
 from datetime import date

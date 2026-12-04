@@ -66,7 +66,7 @@ def format_result(r: ApplyResult, owner_user_id: int, agent_label: str) -> str:
 async def confirm_submission(interaction: discord.Interaction, client: WiwClient, config: SchedulingConfig) -> None:
     session = claim_confirm(interaction.user.id)
     if session is None:
-        await interaction.response.send_message("This form expired or was already submitted. Run /schedule again.",
+        await interaction.response.send_message("This form expired or was already submitted. Run /addschedule again.",
                                                 ephemeral=True)
         return
     # Removing the buttons at once also stops a second Confirm click.

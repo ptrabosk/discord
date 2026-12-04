@@ -1,4 +1,4 @@
-"""The /schedule form: four private screens, then Confirm (scheduling/confirm.py) sends it to When I Work."""
+"""The /addschedule form: four private screens, then Confirm (scheduling/confirm.py) sends it to When I Work."""
 import logging
 from datetime import datetime, timezone
 
@@ -13,8 +13,8 @@ from scheduling.wiw import WiwClient
 log = logging.getLogger(__name__)
 
 DAY_NAMES = {"mon": "Monday", "tue": "Tuesday", "wed": "Wednesday", "thu": "Thursday", "fri": "Friday"}
-EXPIRED = "This form expired. Run /schedule again."
-FAILED = "Something went wrong with the schedule form. Please run /schedule again."
+EXPIRED = "This form expired. Run /addschedule again."
+FAILED = "Something went wrong with the schedule form. Please run /addschedule again."
 
 
 async def _reply(interaction: discord.Interaction, message: str, view: discord.ui.View | None = None):
@@ -241,8 +241,8 @@ class ConfirmView(_View):
 
 
 def register_scheduling(bot, client: WiwClient) -> None:
-    @bot.tree.command(name="schedule", description="Submit your shifts for next week to When I Work")
-    async def schedule(interaction: discord.Interaction):
+    @bot.tree.command(name="addschedule", description="Submit your shifts for next week to When I Work")
+    async def addschedule(interaction: discord.Interaction):
         try:
             await interaction.response.send_modal(StartModal(client))
         except Exception:
