@@ -16,6 +16,9 @@ from forms.views import register_forms
 from bot.channel_docs import INITIAL_SETUP_DOC, WORKFLOWS_DOC, clear_bot_posts, post_doc_once
 from reachouts.service import ReachoutLoop, ReachoutService, reachouts_enabled
 from reachouts.views import register_reachouts
+from scheduling.config import load_config, scheduling_enabled
+from scheduling.views import register_scheduling
+from scheduling.wiw import WiwClient
 
 load_dotenv()
 
@@ -37,6 +40,7 @@ class OpsBot(commands.Bot):
         self.sheet = AccessSheet()
         self.forms = FormsService(self, self.sheet)
         self.reachouts = ReachoutService(self, self.sheet) if reachouts_enabled() else None
+        self.scheduling = WiwClient(load_config()) if scheduling_enabled() else None
 
     async def setup_hook(self):
         self.add_view(VerifyView(self.sheet))
@@ -45,6 +49,8 @@ class OpsBot(commands.Bot):
         register_forms(self, self.forms)
         if self.reachouts:
             register_reachouts(self, self.reachouts)
+        if self.scheduling:
+            register_scheduling(self, self.scheduling)
         guild_obj = discord.Object(id=GUILD_ID)
         self.tree.copy_global_to(guild=guild_obj)
         await self.tree.sync(guild=guild_obj)

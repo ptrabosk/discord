@@ -1,5 +1,6 @@
 """Turn the form's choices into the days worked next week."""
 from dataclasses import dataclass
+from datetime import date
 
 from scheduling.time import WEEKDAYS, TimeRange
 
@@ -30,3 +31,19 @@ def build_schedule(c: FormChoices, custom: dict[str, TimeRange]) -> dict[str, Ti
         elif d in custom:
             schedule[d] = custom[d]
     return schedule
+
+
+def _hours(r: TimeRange) -> str:
+    def minutes(hhmm: str) -> int:
+        h, m = hhmm.split(":")
+        return int(h) * 60 + int(m)
+    return f"{(minutes(r.end) - minutes(r.start)) / 60:g}h"
+
+
+def build_summary(schedule: dict[str, TimeRange], dates: dict[str, date], location_name: str,
+                  existing_count: int) -> str:
+    lines = [f"{dates[d]:%a %d %b}: {r.start}-{r.end} ({_hours(r)})" for d, r in schedule.items()]
+    lines.append(f"Schedule: {location_name}")
+    if existing_count:
+        lines.append(f"Replaces {existing_count} existing shift{'s' if existing_count != 1 else ''}.")
+    return "\n".join(lines)
