@@ -30,6 +30,16 @@ FORMS_SYNC_MINUTES = int(os.getenv("FORM_SHEETS_RETRY_MINUTES", "5"))
 if not TOKEN or not GUILD_ID:
     raise RuntimeError("Set DISCORD_BOT_TOKEN and DISCORD_GUILD_ID in .env")
 
+def _load_scheduling():
+    """The /schedule WIW client, or None when it is not configured or its config is broken (logged)."""
+    if not scheduling_enabled():
+        return None
+    try:
+        return WiwClient(load_config())
+    except Exception:
+        logging.getLogger(__name__).exception("config/scheduling.json is invalid; /schedule is disabled")
+        return None
+
 intents = discord.Intents.default()
 intents.members = True
 
@@ -40,7 +50,7 @@ class OpsBot(commands.Bot):
         self.sheet = AccessSheet()
         self.forms = FormsService(self, self.sheet)
         self.reachouts = ReachoutService(self, self.sheet) if reachouts_enabled() else None
-        self.scheduling = WiwClient(load_config()) if scheduling_enabled() else None
+        self.scheduling = _load_scheduling()
 
     async def setup_hook(self):
         self.add_view(VerifyView(self.sheet))

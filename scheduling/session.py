@@ -1,6 +1,7 @@
 """In-progress /schedule forms, in memory only. One per Discord user; each lasts 15 minutes."""
 import time
 from dataclasses import dataclass, field
+from datetime import date
 
 from scheduling.schedule import FormChoices
 from scheduling.time import TimeRange
@@ -17,6 +18,7 @@ class Session:
     created_at: float
     choices: FormChoices | None = None
     custom: dict[str, TimeRange] = field(default_factory=dict)
+    dates: dict[str, date] | None = None  # the week shown on the summary; Confirm writes this week
     confirmed: bool = False
 
 

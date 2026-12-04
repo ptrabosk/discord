@@ -212,7 +212,7 @@ class TimesModal(_Modal, title="Times for your other days"):
 
 async def show_summary(interaction: discord.Interaction, client: WiwClient, session: Session):
     """Screen 4. The interaction is already deferred; this edits the form message."""
-    dates = next_week_dates(datetime.now(timezone.utc))
+    dates = session.dates = next_week_dates(datetime.now(timezone.utc))
     schedule = build_schedule(session.choices, session.custom)
     existing = await client.list_shifts(session.wiw_user_id, dates["mon"], dates["fri"])
     text = (f"**Your schedule for the week of {dates['mon']:%d %b}**\n"

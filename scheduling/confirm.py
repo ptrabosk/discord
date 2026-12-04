@@ -54,7 +54,8 @@ def format_result(r: ApplyResult, owner_user_id: int, agent_label: str) -> str:
     else:
         lines.append(f"{agent_label}'s schedule could not be created in When I Work: {r.error}")
         if r.rolled_back:
-            lines.append("The new shifts made before the error were removed again. Their existing shifts are unchanged.")
+            lines.append("The new shifts made before the error were removed again. Their existing shifts are unchanged. "
+                         "If the error was a timeout, When I Work may still have saved that last shift: please check their week.")
         else:
             ids = ", ".join(str(i) for i in r.leftover_ids)
             lines.append(f"Some new shifts could not be removed again: {ids}. Please delete them in When I Work. "
@@ -74,7 +75,7 @@ async def confirm_submission(interaction: discord.Interaction, client: WiwClient
     agent_label = f"{interaction.user.display_name} (@{interaction.user.name})"
     channel = thread = None
     try:
-        dates = next_week_dates(datetime.now(timezone.utc))
+        dates = session.dates or next_week_dates(datetime.now(timezone.utc))
         schedule = build_schedule(session.choices, session.custom)
         location = config.location(session.location_name)
         channel = interaction.client.get_channel(config.channel_id) or await interaction.client.fetch_channel(
@@ -95,14 +96,17 @@ async def confirm_submission(interaction: discord.Interaction, client: WiwClient
             shifts=[wiw_timestamps(dates[d], r) for d, r in schedule.items()],
             existing=existing,
         )
-        for part in split_message(format_result(result, config.owner_user_id, agent_label)):
-            await thread.send(part, allowed_mentions=owner)
-        audit(interaction.user.id, session.email, "wiw_schedule",
-              f"{'ok' if result.ok else 'failed'} created={len(result.created)} replaced={len(result.replaced)}")
         if result.ok:
             outcome = f"Done. {len(result.created)} shift(s) are now in When I Work for the week of {dates['mon']:%d %b}."
         else:
-            outcome = "Your schedule could not be saved in When I Work. Nothing changed; the team has been told."
+            outcome = "Your schedule could not be saved in When I Work. The team has been told."
+        try:
+            for part in split_message(format_result(result, config.owner_user_id, agent_label)):
+                await thread.send(part, allowed_mentions=owner)
+            audit(interaction.user.id, session.email, "wiw_schedule",
+                  f"{'ok' if result.ok else 'failed'} created={len(result.created)} replaced={len(result.replaced)}")
+        except Exception:
+            log.exception("Schedule saved (ok=%s) but reporting it failed", result.ok)
     except Exception as exc:
         log.exception("Schedule submission failed")
         outcome = "Something went wrong while saving your schedule. The team has been told."
