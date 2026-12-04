@@ -119,3 +119,16 @@ class ApplyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(r.leftover_ids, [])
         deleted = [x[1] for x in fake.log if x[0] == "delete"]
         self.assertEqual(sorted(deleted), [101, 102])
+
+
+class SessionTests(unittest.TestCase):
+    def test_confirm_once_and_expiry(self):
+        from scheduling import session as s
+
+        s.start_session(1, email="a@x.com", wiw_user_id=7, location_name="White Glove", now=0)
+        self.assertIsNotNone(s.claim_confirm(1, now=10))
+        self.assertIsNone(s.claim_confirm(1, now=11))
+
+        s.start_session(1, email="a@x.com", wiw_user_id=7, location_name="White Glove", now=0)
+        self.assertIsNotNone(s.get_session(1, now=899))
+        self.assertIsNone(s.get_session(1, now=901))
