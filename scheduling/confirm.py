@@ -8,9 +8,9 @@ import discord
 from database.database import audit
 from scheduling.apply import ApplyResult, apply_schedule
 from scheduling.config import SchedulingConfig
-from scheduling.schedule import build_schedule, build_summary
+from scheduling.schedule import build_schedule
 from scheduling.session import claim_confirm, end_session
-from scheduling.time import TZ, next_week_dates, wiw_timestamps
+from scheduling.time import TZ, TimeRange, next_week_dates, wiw_timestamps
 from scheduling.wiw import WiwClient
 
 log = logging.getLogger(__name__)
@@ -28,6 +28,36 @@ def split_message(text: str, limit: int = 2000) -> list[str]:
             current = ""
         current = f"{current}\n{line}" if current else line
     return parts + ([current] if current else [])
+
+
+def _clock(hhmm: str) -> str:
+    """'09:00' -> '09:00 AM', like the other form embeds."""
+    return datetime.strptime(hhmm, "%H:%M").strftime("%I:%M %p")
+
+
+def _day(d) -> str:
+    return f"{d:%a, %b} {d.day}"
+
+
+def submission_embed(*, agent: str, email: str, location_name: str, schedule: dict[str, TimeRange], dates: dict,
+                     existing_count: int, submitted_at: datetime, status: str) -> discord.Embed:
+    """The channel post for a submission, in the same layout as the other form embeds."""
+    embed = discord.Embed(title="Weekly Schedule", color=discord.Color.blue())
+    embed.add_field(name="Agent", value=agent[:1024], inline=True)
+    embed.add_field(name="WIW Email", value=email[:1024], inline=True)
+    embed.add_field(name="Status", value=status, inline=True)
+    embed.add_field(name="Schedule", value=location_name, inline=False)
+    embed.add_field(name="Week", value=f"{_day(dates['mon'])} - {_day(dates['fri'])}, {dates['fri'].year}", inline=False)
+    shifts = "\n".join(
+        f"{_day(dates[d])}: {_clock(r.start)} - {_clock(r.end)} ET" for d, r in schedule.items()
+    )
+    embed.add_field(name="Shifts", value=shifts, inline=False)
+    if existing_count:
+        embed.add_field(name="Replaces", value=f"{existing_count} existing {location_name} "
+                        f"shift{'s' if existing_count != 1 else ''}", inline=False)
+    local = submitted_at.astimezone(TZ)
+    embed.add_field(name="Submitted At", value=f"{local:%b} {local.day}, {local:%Y %I:%M %p} ET", inline=False)
+    return embed
 
 
 def _when(start: str, end: str) -> str:
@@ -82,11 +112,11 @@ async def confirm_submission(interaction: discord.Interaction, client: WiwClient
             config.channel_id
         )
         existing = await client.list_shifts(session.wiw_user_id, location.wiw_location_id, dates["mon"], dates["fri"])
-        post = await channel.send(
-            f"**Schedule submission** for the week of {dates['mon']:%d %b}\n**Agent:** {agent_label}\n"
-            + build_summary(schedule, dates, location.name, len(existing)),
-            allowed_mentions=discord.AllowedMentions.none(),
-        )
+        embed_args = dict(agent=interaction.user.display_name, email=session.email, location_name=location.name,
+                          schedule=schedule, dates=dates, existing_count=len(existing),
+                          submitted_at=datetime.now(timezone.utc))
+        post = await channel.send(embed=submission_embed(**embed_args, status="Submitting"),
+                                  allowed_mentions=discord.AllowedMentions.none())
         thread = await post.create_thread(name=f"{interaction.user.display_name} - week of {dates['mon']:%d %b}"[:100])
         result = await apply_schedule(
             client,
@@ -96,6 +126,10 @@ async def confirm_submission(interaction: discord.Interaction, client: WiwClient
             shifts=[wiw_timestamps(dates[d], r) for d, r in schedule.items()],
             existing=existing,
         )
+        try:
+            await post.edit(embed=submission_embed(**embed_args, status="Created" if result.ok else "Failed"))
+        except Exception:
+            log.exception("Could not update the submission status")
         if result.ok:
             outcome = f"Done. {len(result.created)} shift(s) are now in When I Work for the week of {dates['mon']:%d %b}."
         else:
