@@ -73,3 +73,49 @@ class WiwClientTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((method, path), ("POST", "/2/shifts"))
         self.assertIs(body["published"], True)
         self.assertEqual((body["color"], body["location_id"], body["user_id"]), ("cc0000", 3, 7))
+
+
+class FakeWiw:
+    def __init__(self, fail_on_create=None):
+        self.log, self.fail_on_create, self.next_id = [], fail_on_create, 100
+
+    async def create_shift(self, *, user_id, location_id, color, start, end):
+        from scheduling.wiw import WiwError, WiwShift
+
+        self.log.append(("create", start))
+        if len([x for x in self.log if x[0] == "create"]) == self.fail_on_create:
+            raise WiwError("boom")
+        self.next_id += 1
+        return WiwShift(self.next_id, user_id, location_id, start, end)
+
+    async def delete_shift(self, shift_id):
+        self.log.append(("delete", shift_id))
+
+
+class ApplyTests(unittest.IsolatedAsyncioTestCase):
+    def existing(self):
+        from scheduling.wiw import WiwShift
+
+        return [WiwShift(i, 7, 3, f"old{i}", f"oldend{i}") for i in (1, 2, 3)]
+
+    async def test_creates_all_then_deletes_old(self):
+        from scheduling.apply import apply_schedule
+
+        fake = FakeWiw()
+        r = await apply_schedule(fake, user_id=7, location_id=3, color="c", shifts=[("a", "b"), ("c", "d")],
+                                 existing=self.existing())
+        self.assertTrue(r.ok)
+        self.assertEqual(fake.log, [("create", "a"), ("create", "c"), ("delete", 1), ("delete", 2), ("delete", 3)])
+        self.assertEqual([s.id for s in r.replaced], [1, 2, 3])
+
+    async def test_failed_create_rolls_back_and_keeps_old(self):
+        from scheduling.apply import apply_schedule
+
+        fake = FakeWiw(fail_on_create=3)
+        r = await apply_schedule(fake, user_id=7, location_id=3, color="c",
+                                 shifts=[("a", "b"), ("c", "d"), ("e", "f")], existing=self.existing())
+        self.assertFalse(r.ok)
+        self.assertTrue(r.rolled_back)
+        self.assertEqual(r.leftover_ids, [])
+        deleted = [x[1] for x in fake.log if x[0] == "delete"]
+        self.assertEqual(sorted(deleted), [101, 102])
