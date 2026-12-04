@@ -34,3 +34,16 @@ class NextWeekTests(unittest.TestCase):
         after = wiw_timestamps(date(2027, 3, 15), TimeRange("09:00", "17:00"))
         self.assertTrue(before[0].endswith("09:00:00 -0500"))
         self.assertTrue(after[0].endswith("09:00:00 -0400"))
+
+
+class ScheduleTests(unittest.TestCase):
+    def test_off_wins_and_remaining(self):
+        from scheduling.schedule import FormChoices, build_schedule, remaining_days
+
+        nine_five = TimeRange("09:00", "17:00")
+        c = FormChoices(first_day="wed", first_range=nine_five, same=["thu", "fri"], off=["fri", "mon"])
+        self.assertEqual(remaining_days(c), ["tue"])
+        self.assertEqual(
+            build_schedule(c, {"tue": TimeRange("10:00", "14:00")}),
+            {"tue": TimeRange("10:00", "14:00"), "wed": nine_five, "thu": nine_five},
+        )
