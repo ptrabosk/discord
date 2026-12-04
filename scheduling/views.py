@@ -105,14 +105,21 @@ class StartModal(_Modal, title="Next week's schedule"):
             await interaction.response.send_message(first_range, ephemeral=True, view=retry)
             return
         await interaction.response.defer(ephemeral=True, thinking=True)
-        wiw_user_id = await self.client.find_user_id(values["email"])
-        if wiw_user_id is None:
+        user = await self.client.find_user(values["email"])
+        if user is None:
             await interaction.followup.send(
                 f"No When I Work user has the email {values['email']}. Check it and try again.",
                 ephemeral=True, view=retry,
             )
             return
-        session = start_session(interaction.user.id, email=values["email"], wiw_user_id=wiw_user_id,
+        if not user.works_at(self.client.config.location(values["location"]).wiw_location_id):
+            await interaction.followup.send(
+                f"You are not on the {values['location']} schedule in When I Work. Pick a schedule you are on, "
+                "or ask your lead to add you to it.",
+                ephemeral=True, view=retry,
+            )
+            return
+        session = start_session(interaction.user.id, email=values["email"], wiw_user_id=user.id,
                                 location_name=values["location"])
         session.choices = FormChoices(values["first_day"], first_range, [], [])
         view = DaysView(self.client, session)

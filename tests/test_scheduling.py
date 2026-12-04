@@ -59,9 +59,14 @@ class WiwClientTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_email_match_ignores_case_and_spaces(self):
         c = self.client()
-        users = {"users": [{"id": 7, "email": "agent@example.com"}, {"id": 8, "email": "other@example.com"}]}
+        users = {"users": [{"id": 7, "email": "agent@example.com", "locations": [3, 4]},
+                           {"id": 8, "email": "other@example.com", "locations": [3]}]}
         with mock.patch.object(c, "_request", mock.AsyncMock(return_value=users)):
-            self.assertEqual(await c.find_user_id("  Agent@Example.COM "), 7)
+            user = await c.find_user("  Agent@Example.COM ")
+            self.assertEqual(user.id, 7)
+            self.assertTrue(user.works_at(4))
+            self.assertFalse(user.works_at(5))
+            self.assertIsNone(await c.find_user("nobody@example.com"))
 
     async def test_create_shift_is_published_with_location_and_color(self):
         c = self.client()

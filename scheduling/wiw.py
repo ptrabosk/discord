@@ -32,6 +32,15 @@ class WiwShift:
     end: str
 
 
+@dataclass(frozen=True)
+class WiwUser:
+    id: int
+    location_ids: frozenset[int]  # the schedules (locations) the user is on in When I Work
+
+    def works_at(self, location_id: int) -> bool:
+        return location_id in self.location_ids
+
+
 class WiwError(Exception):
     pass
 
@@ -88,12 +97,12 @@ class WiwClient:
                     return await res.json(content_type=None) or {}
         raise WiwError(f"When I Work {method} {path} kept returning 401")
 
-    async def find_user_id(self, email: str) -> int | None:
+    async def find_user(self, email: str) -> WiwUser | None:
         wanted = email.strip().lower()
         data = await self._request("GET", "/2/users")
         for user in data.get("users") or []:
             if str(user.get("email") or "").strip().lower() == wanted:
-                return int(user["id"])
+                return WiwUser(int(user["id"]), frozenset(int(x) for x in user.get("locations") or []))
         return None
 
     async def list_shifts(self, user_id: int, start: date, end: date) -> list[WiwShift]:
