@@ -38,6 +38,10 @@ def load_config(path: Path = CONFIG_PATH) -> SchedulingConfig:
         Location(str(x["name"]).strip(), int(x["wiw_location_id"]), str(x["color"]).strip()) for x in raw["locations"]
     )
     names = [loc.name for loc in locations]
+    # The example file ships 0 as a placeholder; When I Work refuses such a shift ("A Location ID is required").
+    unset = [loc.name for loc in locations if loc.wiw_location_id <= 0]
+    if unset:
+        raise ValueError(f"config/scheduling.json has no wiw_location_id for: {', '.join(unset)}")
     if not locations or len(set(names)) != len(names):
         raise ValueError("config/scheduling.json needs a non-empty list of locations with unique names")
     if len(locations) > 25:
