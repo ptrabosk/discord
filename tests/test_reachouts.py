@@ -28,7 +28,7 @@ from reachouts.domain import (
     validate_row,
 )
 from reachouts.repository import ReachoutRepository, StaleForm, WorkflowError
-from reachouts.service import ReachoutLoop, ReachoutService, Settings
+from reachouts.service import Blocked, ReachoutLoop, ReachoutService, Settings
 from reachouts.sheets import AGENTS_TAB, HISTORY_TAB, QUEUE_TAB, RESPONSES_TAB, TAB_HEADERS, Table
 
 NY = ZoneInfo("America/New_York")
@@ -653,6 +653,19 @@ class DispatchTests(WorkflowBase):
         self.assertEqual(row["processing_status"], "SENDING")
         self.assertIn("Retrying", row["status_detail"])
         self.assertIn("HTTPException", row["status_detail"])
+
+    async def test_a_blocked_job_warns_without_a_traceback_and_keeps_retrying(self):
+        self.sheet.add(QUEUE_TAB, queue_row())
+        await self.poll()
+        job = self.repo.claim_jobs(utcnow(), 10)[0]
+        handler = AsyncMock(side_effect=Blocked("Someone else can see this channel."))
+        with patch.object(self.service, f"job_{job['kind']}", handler), \
+                self.assertLogs("reachouts.service", level="WARNING") as logs:
+            await self.service.run_job(job)
+        self.assertEqual([r.levelname for r in logs.records], ["WARNING"])
+        self.assertIsNone(logs.records[0].exc_info)
+        stored = self.repo.one("SELECT * FROM reachout_jobs WHERE id=?", (job["id"],))
+        self.assertEqual((stored["attempts"], stored["status"]), (1, "PENDING"))
 
     async def test_unsafe_channel_audience_blocks_delivery(self):
         self.bot.channels[CHANNEL_ID].members.append(self.bot.guild.members[OTHER_ID])

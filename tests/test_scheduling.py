@@ -156,3 +156,27 @@ class ListShiftsTests(unittest.IsolatedAsyncioTestCase):
         with mock.patch.object(c, "_request", mock.AsyncMock(return_value=shifts)):
             got = await c.list_shifts(7, 3, date(2026, 12, 7), date(2026, 12, 11))
         self.assertEqual([s.id for s in got], [1])
+
+
+class LoadConfigTests(unittest.TestCase):
+    ENV = {"SCHEDULE_CHANNEL_ID": "1", "SCHEDULE_OWNER_USER_ID": "2", "WIW_API_KEY": "k",
+           "WIW_EMAIL": "bot@example.com", "WIW_PASSWORD": "pw"}
+
+    def load(self, locations):
+        import json, tempfile
+        from pathlib import Path
+        from scheduling.config import load_config
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict("os.environ", self.ENV):
+            path = Path(tmp) / "scheduling.json"
+            path.write_text(json.dumps({"locations": locations}))
+            return load_config(path)
+
+    def test_a_placeholder_location_id_is_refused_at_load(self):
+        with self.assertRaisesRegex(ValueError, "no wiw_location_id for: Email Strategy"):
+            self.load([{"name": "White Glove", "wiw_location_id": 5, "color": "CCA454"},
+                       {"name": "Email Strategy", "wiw_location_id": 0, "color": "000000"}])
+
+    def test_real_location_ids_load(self):
+        config = self.load([{"name": "White Glove", "wiw_location_id": 5, "color": "CCA454"}])
+        self.assertEqual(config.location("White Glove").wiw_location_id, 5)

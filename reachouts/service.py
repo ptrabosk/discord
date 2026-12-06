@@ -669,7 +669,14 @@ class ReachoutService:
             await self.job_failed(job, str(exc), permanent=True)
             await self.alert(f"{job['kind']}_failed", job["ref_id"], exc)
         except Exception as exc:
-            log.exception("Reachout job %s %s failed; will retry", job["kind"], job["ref_id"])
+            if isinstance(exc, Blocked):
+                # A privacy or permission guard refused the post; retrying cannot help until someone fixes the
+                # channel, and the alert below says so once. One warning line, no traceback, so the hourly
+                # health check does not count it as a bot error. The retries continue, so the post goes out
+                # once the channel is fixed.
+                log.warning("Reachout job %s %s blocked; will retry: %s", job["kind"], job["ref_id"], exc)
+            else:
+                log.exception("Reachout job %s %s failed; will retry", job["kind"], job["ref_id"])
             retried = self.repo.retry_job(job["id"], f"{type(exc).__name__}: {exc}", utcnow())
             await self.job_failed(job, f"{type(exc).__name__}: {exc}", permanent=False,
                                   retry_at=parse_iso(retried["next_attempt_at"]))
