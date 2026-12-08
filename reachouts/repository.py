@@ -229,9 +229,10 @@ class ReachoutRepository:
         try:
             con.executescript(SCHEMA)
             columns = {row["name"] for row in con.execute("PRAGMA table_info(reachout_agents)")}
-            for column in ("lead_email", "agent_first_name"):
+            for column, kind in (("lead_email", "TEXT"), ("agent_first_name", "TEXT"),
+                                 ("channel_agent_discord_user_id", "INTEGER")):
                 if column not in columns:
-                    con.execute(f"ALTER TABLE reachout_agents ADD COLUMN {column} TEXT")
+                    con.execute(f"ALTER TABLE reachout_agents ADD COLUMN {column} {kind}")
             columns = {row["name"] for row in con.execute("PRAGMA table_info(reachout_responses)")}
             if "attachments" not in columns:
                 con.execute("ALTER TABLE reachout_responses ADD COLUMN attachments TEXT NOT NULL DEFAULT '[]'")
@@ -387,10 +388,12 @@ class ReachoutRepository:
                                  directory_status="MISSING", directory_error="Row removed from Reachout Agents.")
         return missing
 
-    def set_agent_channel(self, agent_id: str, channel_id: int, lead_id: int | None, now: datetime):
+    def set_agent_channel(self, agent_id: str, channel_id: int, lead_id: int | None, agent_user_id: int | None,
+                          now: datetime):
         with self.tx() as con:
             self._update(con, "reachout_agents", "agent_id", agent_id, now,
-                         private_channel_id=channel_id, channel_lead_discord_user_id=lead_id)
+                         private_channel_id=channel_id, channel_lead_discord_user_id=lead_id,
+                         channel_agent_discord_user_id=agent_user_id)
 
     def reassign_lead(self, agent_id: str, old_lead: int, new_lead: int, now: datetime):
         """Route unreviewed responses and open overdue nudges to the new lead."""

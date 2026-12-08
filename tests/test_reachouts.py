@@ -373,6 +373,11 @@ class FakeBot:
     def get_user(self, user_id):
         return self.users.setdefault(user_id, FakeUser(self, user_id))
 
+    async def fetch_user(self, user_id):
+        if user_id not in self.guild.members:
+            raise http_error(discord.NotFound, 404)
+        return self.get_user(user_id)
+
     def get_partial_messageable(self, channel_id):
         messages = self.messages
         return SimpleNamespace(get_partial_message=lambda message_id: messages[message_id])
@@ -1046,6 +1051,8 @@ class AccountChangeTests(WorkflowBase):
         self.switch_account(new_id=123456789012345678)  # verified, but not in the server -> BLOCKED
         await self.poll()
         self.assertEqual(self.repo.get(rid)["agent_discord_user_id"], AGENT_ID)
+        await self.jobs()
+        self.assertIsNotNone(self.bot.channels[CHANNEL_ID].ow[AGENT_ID])
 
     async def test_cancelled_reachouts_are_not_rebound(self):
         _, rid = await self.deliver()
@@ -1053,6 +1060,34 @@ class AccountChangeTests(WorkflowBase):
         self.switch_account()
         await self.poll()
         self.assertEqual(self.repo.get(rid)["agent_discord_user_id"], AGENT_ID)
+
+    async def test_channel_moves_to_the_new_account(self):
+        await self.deliver()
+        self.switch_account()
+        await self.poll()
+        await self.jobs()
+        channel = self.bot.channels[CHANNEL_ID]
+        self.assertTrue(channel.ow[OTHER_ID].view_channel)
+        self.assertIsNone(channel.ow[AGENT_ID])
+
+    async def test_account_change_without_open_reachouts_still_updates_the_channel(self):
+        _, rid = await self.deliver()
+        self.repo.close(rid, "CANCELLED", utcnow())
+        self.switch_account()
+        await self.poll()
+        await self.jobs()
+        channel = self.bot.channels[CHANNEL_ID]
+        self.assertTrue(channel.ow[OTHER_ID].view_channel)
+        self.assertIsNone(channel.ow[AGENT_ID])
+
+    async def test_old_account_that_left_the_server_does_not_break_the_resync(self):
+        await self.deliver()
+        del self.bot.guild.members[AGENT_ID]
+        self.switch_account()
+        await self.poll()
+        await self.jobs()
+        self.assertTrue(self.bot.channels[CHANNEL_ID].ow[OTHER_ID].view_channel)
+        self.assertEqual(self.repo.all("SELECT * FROM reachout_jobs WHERE kind='sync_channel' AND status<>'DONE'"), [])
 
 
 class RestartTests(unittest.IsolatedAsyncioTestCase):

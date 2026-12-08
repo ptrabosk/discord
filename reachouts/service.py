@@ -394,7 +394,10 @@ class ReachoutService:
             if previous and previous["lead_discord_user_id"] and values["lead_discord_user_id"] \
                     and previous["lead_discord_user_id"] != values["lead_discord_user_id"]:
                 self.repo.reassign_lead(agent_id, previous["lead_discord_user_id"], values["lead_discord_user_id"], now)
-            elif previous and previous["active"] != stored["active"] and stored["private_channel_id"]:
+            elif previous and stored["private_channel_id"] and (
+                    previous["active"] != stored["active"]
+                    or (previous["agent_discord_user_id"] != stored["agent_discord_user_id"]
+                        and stored["directory_status"] == "OK")):
                 self.repo.enqueue("sync_channel", agent_id, now, rearm=True)
             updates += self.diff(table, row_number, row, {
                 "agent_name": cell(stored["agent_name"]),
@@ -771,15 +774,23 @@ class ReachoutService:
                         send_messages_in_threads=True)
         old = agent["channel_lead_discord_user_id"]
         if old and old != agent["lead_discord_user_id"]:
-            target = await self.member(old)
-            if target is None:
-                try:
-                    target = await self.bot.fetch_user(old)
-                except discord.NotFound:
-                    target = None
-            if target and target.id in {t.id for t in channel.overwrites}:
-                await channel.set_permissions(target, overwrite=None, reason=f"{reason}: lead reassigned")
-        self.repo.set_agent_channel(agent["agent_id"], channel.id, agent["lead_discord_user_id"], utcnow())
+            await self._remove_overwrite(channel, old, f"{reason}: lead reassigned")
+        old = agent["channel_agent_discord_user_id"]
+        if old and old != agent["agent_discord_user_id"]:
+            await self._remove_overwrite(channel, old, f"{reason}: agent account changed")
+        self.repo.set_agent_channel(agent["agent_id"], channel.id, agent["lead_discord_user_id"],
+                                    agent["agent_discord_user_id"], utcnow())
+
+    async def _remove_overwrite(self, channel, user_id: int, reason: str) -> None:
+        """Drop a former member's own overwrite, also when they have left the server."""
+        target = await self.member(user_id)
+        if target is None:
+            try:
+                target = await self.bot.fetch_user(user_id)
+            except discord.NotFound:
+                target = None
+        if target and target.id in {t.id for t in channel.overwrites}:
+            await channel.set_permissions(target, overwrite=None, reason=reason)
 
     def audience_problem(self, channel, allowed: set[int]) -> str | None:
         """Why a channel's viewers are broader than the allowed users, bot, and administrators."""
