@@ -1080,6 +1080,29 @@ class AccountChangeTests(WorkflowBase):
         self.assertTrue(channel.ow[OTHER_ID].view_channel)
         self.assertIsNone(channel.ow[AGENT_ID])
 
+    async def test_a_blocked_account_change_keeps_the_old_account_through_other_resyncs(self):
+        await self.deliver()
+        self.switch_account(new_id=123456789012345678)  # not in the server -> BLOCKED
+        await self.poll()
+        self.roster[0]["Team Lead Email"] = "newlead@example.com"  # queues a channel resync
+        await self.poll()
+        await self.jobs()
+        self.assertIsNotNone(self.bot.channels[CHANNEL_ID].ow[AGENT_ID])
+
+    async def test_a_new_account_that_joins_later_gets_the_channel(self):
+        _, rid = await self.deliver()
+        self.repo.close(rid, "CANCELLED", utcnow())
+        late = 123456789012345678
+        self.switch_account(new_id=late)  # not in the server yet -> BLOCKED
+        await self.poll()
+        await self.jobs()
+        self.bot.guild.members[late] = member(late)  # joins; the row goes OK
+        await self.poll()
+        await self.jobs()
+        channel = self.bot.channels[CHANNEL_ID]
+        self.assertTrue(channel.ow[late].view_channel)
+        self.assertIsNone(channel.ow[AGENT_ID])
+
     async def test_old_account_that_left_the_server_does_not_break_the_resync(self):
         await self.deliver()
         del self.bot.guild.members[AGENT_ID]
