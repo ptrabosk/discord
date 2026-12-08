@@ -359,6 +359,14 @@ class ReachoutService:
         records = await asyncio.to_thread(self.access_sheet.all_records)
         return {str(r.get("Email", "")).strip().lower(): r for r in records}
 
+    @staticmethod
+    def channel_needs_new_account(previous: dict, stored: dict) -> bool:
+        """The agent's account changed, or a change made while the row was not OK has not reached the channel."""
+        if stored["directory_status"] != "OK":
+            return False
+        current, channel_agent = stored["agent_discord_user_id"], stored["channel_agent_discord_user_id"]
+        return previous["agent_discord_user_id"] != current or bool(channel_agent and channel_agent != current)
+
     async def sync_directory(self, table, now: datetime) -> list:
         roster = await self.roster()
         counts = Counter(directory_key(row) for _, row in table.rows)
@@ -389,10 +397,13 @@ class ReachoutService:
                     values |= {"directory_status": "BLOCKED", "directory_error": "The lead is not in the Discord server."}
             previous = self.repo.upsert_agent(values, now)
             stored = self.repo.get_agent(agent_id)
+            if stored["directory_status"] == "OK" and stored["agent_discord_user_id"]:
+                self.repo.rebind_agent_account(agent_id, stored["agent_discord_user_id"], now)
             if previous and previous["lead_discord_user_id"] and values["lead_discord_user_id"] \
                     and previous["lead_discord_user_id"] != values["lead_discord_user_id"]:
                 self.repo.reassign_lead(agent_id, previous["lead_discord_user_id"], values["lead_discord_user_id"], now)
-            elif previous and previous["active"] != stored["active"] and stored["private_channel_id"]:
+            elif previous and stored["private_channel_id"] and (
+                    previous["active"] != stored["active"] or self.channel_needs_new_account(previous, stored)):
                 self.repo.enqueue("sync_channel", agent_id, now, rearm=True)
             updates += self.diff(table, row_number, row, {
                 "agent_name": cell(stored["agent_name"]),
@@ -769,15 +780,27 @@ class ReachoutService:
                         send_messages_in_threads=True)
         old = agent["channel_lead_discord_user_id"]
         if old and old != agent["lead_discord_user_id"]:
-            target = await self.member(old)
-            if target is None:
-                try:
-                    target = await self.bot.fetch_user(old)
-                except discord.NotFound:
-                    target = None
-            if target and target.id in {t.id for t in channel.overwrites}:
-                await channel.set_permissions(target, overwrite=None, reason=f"{reason}: lead reassigned")
-        self.repo.set_agent_channel(agent["agent_id"], channel.id, agent["lead_discord_user_id"], utcnow())
+            await self._remove_overwrite(channel, old, f"{reason}: lead reassigned")
+        # Move the channel to a new agent account only once the directory row is OK: until then the open
+        # reachouts still name the old account, which must keep its access.
+        channel_agent = agent["channel_agent_discord_user_id"]
+        if agent["directory_status"] == "OK":
+            if channel_agent and channel_agent != agent["agent_discord_user_id"]:
+                await self._remove_overwrite(channel, channel_agent, f"{reason}: agent account changed")
+            channel_agent = agent["agent_discord_user_id"]
+        self.repo.set_agent_channel(agent["agent_id"], channel.id, agent["lead_discord_user_id"], channel_agent,
+                                    utcnow())
+
+    async def _remove_overwrite(self, channel, user_id: int, reason: str) -> None:
+        """Drop a former member's own overwrite, also when they have left the server."""
+        target = await self.member(user_id)
+        if target is None:
+            try:
+                target = await self.bot.fetch_user(user_id)
+            except discord.NotFound:
+                target = None
+        if target and target.id in {t.id for t in channel.overwrites}:
+            await channel.set_permissions(target, overwrite=None, reason=reason)
 
     def audience_problem(self, channel, allowed: set[int]) -> str | None:
         """Why a channel's viewers are broader than the allowed users, bot, and administrators."""

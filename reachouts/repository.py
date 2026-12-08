@@ -229,9 +229,10 @@ class ReachoutRepository:
         try:
             con.executescript(SCHEMA)
             columns = {row["name"] for row in con.execute("PRAGMA table_info(reachout_agents)")}
-            for column in ("lead_email", "agent_first_name"):
+            for column, kind in (("lead_email", "TEXT"), ("agent_first_name", "TEXT"),
+                                 ("channel_agent_discord_user_id", "INTEGER")):
                 if column not in columns:
-                    con.execute(f"ALTER TABLE reachout_agents ADD COLUMN {column} TEXT")
+                    con.execute(f"ALTER TABLE reachout_agents ADD COLUMN {column} {kind}")
             columns = {row["name"] for row in con.execute("PRAGMA table_info(reachout_responses)")}
             if "attachments" not in columns:
                 con.execute("ALTER TABLE reachout_responses ADD COLUMN attachments TEXT NOT NULL DEFAULT '[]'")
@@ -387,10 +388,12 @@ class ReachoutRepository:
                                  directory_status="MISSING", directory_error="Row removed from Reachout Agents.")
         return missing
 
-    def set_agent_channel(self, agent_id: str, channel_id: int, lead_id: int | None, now: datetime):
+    def set_agent_channel(self, agent_id: str, channel_id: int, lead_id: int | None, agent_user_id: int | None,
+                          now: datetime):
         with self.tx() as con:
             self._update(con, "reachout_agents", "agent_id", agent_id, now,
-                         private_channel_id=channel_id, channel_lead_discord_user_id=lead_id)
+                         private_channel_id=channel_id, channel_lead_discord_user_id=lead_id,
+                         channel_agent_discord_user_id=agent_user_id)
 
     def reassign_lead(self, agent_id: str, old_lead: int, new_lead: int, now: datetime):
         """Route unreviewed responses and open overdue nudges to the new lead."""
@@ -415,6 +418,36 @@ class ReachoutRepository:
                     self._job(con, now, "refresh_nudge_dm", nudge["nudge_id"], rearm=True)
                 self._update(con, "reachout_obligations", "obligation_id", nudge["obligation_id"], now,
                              next_nudge_at=iso(now))
+
+    def rebind_agent_account(self, agent_id: str, discord_user_id: int, now: datetime) -> list[str]:
+        """Point the agent's reachouts that are not cancelled at their current Discord account.
+
+        An agent who re-verifies with another account would otherwise be refused on their own reachouts,
+        and reminders would be blocked because the channel shows an account the reachout does not name.
+        """
+        with self.tx() as con:
+            stale = con.execute(
+                "SELECT reachout_id, agent_discord_user_id FROM reachouts WHERE agent_id=? "
+                "AND workflow_status IS NOT 'CANCELLED' AND agent_discord_user_id IS NOT NULL "
+                "AND agent_discord_user_id<>?", (agent_id, discord_user_id),
+            ).fetchall()
+            if not stale:
+                return []
+            ids = [row["reachout_id"] for row in stale]
+            for reachout_id in ids:
+                self._update(con, "reachouts", "reachout_id", reachout_id, now, agent_discord_user_id=discord_user_id)
+                for ob in con.execute(
+                    "SELECT obligation_id FROM reachout_obligations WHERE reachout_id=? "
+                    "AND status IN ('AWAITING_DELIVERY','PENDING')", (reachout_id,),
+                ).fetchall():
+                    self._update(con, "reachout_obligations", "obligation_id", ob["obligation_id"], now,
+                                 required_agent_discord_user_id=discord_user_id)
+            old = ",".join(sorted({str(row["agent_discord_user_id"]) for row in stale}))
+            self._event(con, now, "AGENT_ACCOUNT_CHANGED", actor_role="OPERATOR",
+                        details=f"agent_id={agent_id}; old={old}; new={discord_user_id}; reachouts={len(ids)}")
+            if self.one_in(con, "SELECT private_channel_id FROM reachout_agents WHERE agent_id=?", (agent_id,)):
+                self._job(con, now, "sync_channel", agent_id, rearm=True)
+            return ids
 
     @staticmethod
     def one_in(con, sql, params=()):
