@@ -389,6 +389,8 @@ class ReachoutService:
                     values |= {"directory_status": "BLOCKED", "directory_error": "The lead is not in the Discord server."}
             previous = self.repo.upsert_agent(values, now)
             stored = self.repo.get_agent(agent_id)
+            if stored["directory_status"] == "OK" and stored["agent_discord_user_id"]:
+                self.repo.rebind_agent_account(agent_id, stored["agent_discord_user_id"], now)
             if previous and previous["lead_discord_user_id"] and values["lead_discord_user_id"] \
                     and previous["lead_discord_user_id"] != values["lead_discord_user_id"]:
                 self.repo.reassign_lead(agent_id, previous["lead_discord_user_id"], values["lead_discord_user_id"], now)
