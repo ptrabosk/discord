@@ -227,10 +227,21 @@ class PayrollTests(unittest.TestCase):
                                 "open": {}, "over": {}, "unscheduled": {}, "wrong": {}},
                                {"Bo": [d(2026, 12, 3)]})
         self.assertEqual(text, "\n".join([
-            "**Payroll check: Mon Nov 23 – Sun Dec 6, 2026**", "",
-            "__Didn't clock in__", "- al: Tue Dec 1", "- Zoe: Mon Nov 30, Wed Dec 2", "",
-            "__Pending adjustment requests__", "- Bo: Thu Dec 3",
+            "**Payroll check: 11/23 – 12/6**", "",
+            "__Not in__", "- al: 12/1", "- Zoe: 11/30, 12/2", "",
+            "__Pending adjustment__", "- Bo: 12/3",
         ]))
+
+    def test_payroll_uses_first_names_and_initials_for_clashes(self):
+        d = datetime.date
+        text = payroll_message(d(2026, 11, 23), d(2026, 12, 6),
+                               {"over": {"Alex Agent": [d(2026, 12, 1)], "Alex Brown": [d(2026, 12, 2)],
+                                         "Nora Nolink": [d(2026, 12, 3)]},
+                                "unscheduled": {"Nora Nolink": [d(2026, 12, 4)]}},
+                               {"Nora Nolink": [d(2026, 12, 5)]})
+        self.assertIn("__No shift__\n- Nora: 12/4", text)
+        self.assertIn("__Worked more__\n- Alex A.: 12/1\n- Alex B.: 12/2\n- Nora: 12/3", text)
+        self.assertIn("__Pending adjustment__\n- Nora: 12/5", text)
 
     def test_nothing_to_fix(self):
         d = datetime.date
@@ -481,9 +492,9 @@ class RunTests(unittest.TestCase):
         with database.connect() as con:
             con.execute("UPDATE form_submissions SET employee_name='Nora Nolink'")
         text = asyncio.run(checker.payroll_report(now=datetime.datetime(2026, 12, 14, 9, 0, tzinfo=TZ)))
-        self.assertTrue(text.startswith("**Payroll check: Mon Nov 30 – Sun Dec 13, 2026**"))
-        self.assertIn("__Not clocked out__\n- Alex Agent: Thu Dec 10\n- Nora Nolink: Thu Dec 10", text)  # Fashion Nova too
-        self.assertIn("__Pending adjustment requests__\n- Nora Nolink: Tue Dec 1", text)
+        self.assertTrue(text.startswith("**Payroll check: 11/30 – 12/13**"))
+        self.assertIn("__No clock out__\n- Alex: 12/10\n- Nora: 12/10", text)  # Fashion Nova too
+        self.assertIn("__Pending adjustment__\n- Nora: 12/1", text)
         self.assertEqual(self.sent, [])
         self.assertEqual(checker.wiw.list_times.await_count, 1)  # one fetch for the whole period
 
@@ -494,8 +505,8 @@ class RunTests(unittest.TestCase):
         checker.wiw.list_times = AsyncMock(return_value=[entry("09:00", None, loc=98, user=7),
                                                          entry("09:00", None, loc=FN, user=8)])
         text = asyncio.run(checker.payroll_report(now=datetime.datetime(2026, 12, 14, 9, 0, tzinfo=TZ)))
-        self.assertIn("- Nora Nolink: Thu Dec 10", text)
-        self.assertNotIn("Alex Agent", text)
+        self.assertIn("- Nora: 12/10", text)
+        self.assertNotIn("Alex", text)
 
     def test_preview_sends_nothing(self):
         text = asyncio.run(self.make({"DRY_RUN_ALERTS": "false"}).preview(DAY, now=NOW))

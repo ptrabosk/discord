@@ -296,22 +296,50 @@ def pay_period(now):
     return monday - datetime.timedelta(days=14), monday - datetime.timedelta(days=1)
 
 
-def _short(day):
-    return f"{day.strftime('%a %b')} {day.day}"
+# /paycheck headings, by category; the nightly summary keeps its longer ones.
+PAYCHECK_HEADINGS = {
+    "unscheduled": "No shift",
+    "open": "No clock out",
+    "over": "Worked more",
+    "missed": "Not in",
+    "wrong": "Wrong schedule",
+}
+
+
+def _md(day):
+    return f"{day.month}/{day.day}"
+
+
+def short_names(full_names):
+    """Full name -> first name, adding the last initial where two different people share a first name."""
+    full_names = {n.strip() for n in full_names if n and n.strip()}
+    firsts = {}
+    for name in full_names:
+        firsts.setdefault(name.split()[0].lower(), set()).add(name)
+    out = {}
+    for name in full_names:
+        parts = name.split()
+        out[name] = parts[0]
+        if len(firsts[parts[0].lower()]) > 1 and len(parts) > 1:
+            out[name] = f"{parts[0]} {parts[-1][0].upper()}."
+    return out
 
 
 def payroll_message(first, last, flagged, pending):
-    """flagged: category -> person name -> dates; pending: person name -> dates."""
-    lines = [f"**Payroll check: {_short(first)} – {_short(last)}, {last.year}**"]
-    sections = [(heading, flagged.get(key, {})) for key, heading, _ in CATEGORIES]
-    sections.append(("Pending adjustment requests", pending))
+    """flagged: category -> person's full name -> dates; pending: full name -> dates."""
+    lines = [f"**Payroll check: {_md(first)} – {_md(last)}**"]
+    sections = [(PAYCHECK_HEADINGS[key], flagged.get(key, {})) for key, _, _ in CATEGORIES]
+    sections.append(("Pending adjustment", pending))
+    shown = short_names([name for _, people in sections for name in people])
     for heading, people in sections:
         if not people:
             continue
         lines.append(f"\n__{heading}__")
-        for name in sorted(people, key=str.lower):
-            days = sorted(set(people[name]))
-            lines.append(f"- {name}: {', '.join(_short(d) for d in days)}")
+        merged = {}
+        for name, days in people.items():
+            merged.setdefault(shown.get(name.strip(), name), set()).update(days)
+        for name in sorted(merged, key=str.lower):
+            lines.append(f"- {name}: {', '.join(_md(d) for d in sorted(merged[name]))}")
     if len(lines) == 1:
         lines.append("Nothing to fix.")
     return "\n".join(lines)
