@@ -29,6 +29,12 @@ FETCH_PAST_MIDNIGHT = datetime.timedelta(hours=6)
 EMAIL_COLUMNS = ("Email", "Attentive Email", "Concierge Email")
 # Comma-separated; a location whose name contains any of these is not checked.
 DEFAULT_EXCLUDED = "Fashion Nova, Admin"
+# The same, for /paycheck.
+DEFAULT_PAYCHECK_EXCLUDED = "Admin"
+
+
+def _names(raw):
+    return [part.strip().lower() for part in raw.split(",") if part.strip()]
 
 
 def wiw_checks_enabled():
@@ -73,7 +79,8 @@ class WiwDailyCheck:
         self.dry_run_user_id = _discord_id(os.getenv("DRY_RUN_ALERTS_USER_ID", ""))
         self.summary_channel_id = _discord_id(os.getenv("WIW_CHECKS_SUMMARY_CHANNEL_ID", ""))
         raw = os.getenv("WIW_CHECKS_EXCLUDE_LOCATION", DEFAULT_EXCLUDED)
-        self.exclude = [part.strip().lower() for part in raw.split(",") if part.strip()]
+        self.exclude = _names(raw)
+        self.paycheck_exclude = _names(os.getenv("WIW_PAYCHECK_EXCLUDE_LOCATION", DEFAULT_PAYCHECK_EXCLUDED))
         self._lock = asyncio.Lock()
 
     def mode_line(self):
@@ -110,8 +117,9 @@ class WiwDailyCheck:
             "time_off": await self.wiw.list_time_off(lo, hi),
         }
 
-    def excluded_ids(self, locations):
-        return {i for i, name in locations.items() if any(text in name.lower() for text in self.exclude)}
+    def excluded_ids(self, locations, names=None):
+        names = self.exclude if names is None else names
+        return {i for i, name in locations.items() if any(text in name.lower() for text in names)}
 
     async def gather(self, day, now):
         """(location names, people, issues per WIW user id) for one New York day."""
@@ -185,16 +193,18 @@ class WiwDailyCheck:
         return rows
 
     async def payroll_report(self, now=None):
-        """Everything the nightly reminders would still flag over the pay period, every location included, plus
+        """Everything the nightly reminders would still flag over the pay period, at every location except
+        WIW_PAYCHECK_EXCLUDE_LOCATION (default Admin; Fashion Nova is included), plus
         pending adjustment requests. Pay period: the two whole weeks (Monday-Sunday) before this week's Monday."""
         now = now or datetime.datetime.now(TZ)
         first, last = pay_period(now)
         data = await self.fetch(first, last)
         ids = await asyncio.to_thread(self.discord_ids)
+        excluded = self.excluded_ids(data["locations"], self.paycheck_exclude)
         flagged = {key: {} for key, _, _ in CATEGORIES}  # category -> name -> dates
         day = first
         while day <= last:
-            for _, name, _, remaining, _ in await self._rows(day, now, data, set(), ids):
+            for _, name, _, remaining, _ in await self._rows(day, now, data, excluded, ids):
                 for issue in remaining:
                     flagged[category(issue)].setdefault(name, []).append(day)
             day += datetime.timedelta(days=1)

@@ -487,6 +487,16 @@ class RunTests(unittest.TestCase):
         self.assertEqual(self.sent, [])
         self.assertEqual(checker.wiw.list_times.await_count, 1)  # one fetch for the whole period
 
+    def test_payroll_skips_admin_but_keeps_fashion_nova(self):
+        checker = self.make({"DRY_RUN_ALERTS": "false"})
+        checker.wiw.list_locations = AsyncMock(return_value={**LOCATIONS, 98: "Admin"})
+        checker.wiw.list_all_shifts = AsyncMock(return_value=[])
+        checker.wiw.list_times = AsyncMock(return_value=[entry("09:00", None, loc=98, user=7),
+                                                         entry("09:00", None, loc=FN, user=8)])
+        text = asyncio.run(checker.payroll_report(now=datetime.datetime(2026, 12, 14, 9, 0, tzinfo=TZ)))
+        self.assertIn("- Nora Nolink: Thu Dec 10", text)
+        self.assertNotIn("Alex Agent", text)
+
     def test_preview_sends_nothing(self):
         text = asyncio.run(self.make({"DRY_RUN_ALERTS": "false"}).preview(DAY, now=NOW))
         self.assertEqual(self.sent, [])
