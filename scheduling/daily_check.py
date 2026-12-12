@@ -149,7 +149,8 @@ CATEGORIES = (
     ("open", "Not clocked out", "have not clocked out"),
     ("over", "Worked more than scheduled", "worked more than scheduled"),
 )
-DELIVERED = {"DM sent", "would DM", "DM already sent"}
+SUBMITTED = "adjustment submitted"
+DELIVERED = {"DM sent", "would DM", "DM already sent", SUBMITTED}
 
 
 def category(issue: Issue) -> str:
@@ -180,10 +181,14 @@ def summary_message(day: date, rows: list[tuple[str, str, list[Issue]]]) -> str:
     if not rows:
         return f"{_title(day)}\nNobody flagged."
     lines = [_title(day)]
+    open_rows = [r for r in rows if r[1] != SUBMITTED]
     for key, heading, _ in CATEGORIES:
-        names = sorted({name for name, _, issues in rows if any(category(i) == key for i in issues)}, key=str.lower)
+        names = sorted({name for name, _, issues in open_rows if any(category(i) == key for i in issues)}, key=str.lower)
         if names:
             lines.append(f"- __{heading}__: {', '.join(names)}")
+    submitted = sorted({name for name, status, _ in rows if status == SUBMITTED}, key=str.lower)
+    if submitted:
+        lines.append(f"- __Adjustment already submitted__: {', '.join(submitted)}")
     undelivered = sorted((f"{name} ({status})" for name, status, _ in rows if status not in DELIVERED), key=str.lower)
     if undelivered:
         lines.append(f"- __Not DMed__: {', '.join(undelivered)}")

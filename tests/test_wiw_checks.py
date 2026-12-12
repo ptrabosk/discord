@@ -137,6 +137,13 @@ class MessageTests(unittest.TestCase):
             "- __Not DMed__: Bo (no Discord link), Cy (DM failed)",
         ]))
 
+    def test_submitted_agents_listed_separately(self):
+        rows = [("Al", "DM sent", self.over()), ("Bo", "adjustment submitted", self.over())]
+        text = summary_message(DAY, rows)
+        self.assertIn("- __Worked more than scheduled__: Al\n", text)
+        self.assertIn("- __Adjustment already submitted__: Bo", text)
+        self.assertNotIn("Not DMed", text)
+
     def test_empty_summary(self):
         self.assertIn("Nobody flagged", summary_message(DAY, []))
 
@@ -292,6 +299,37 @@ class RunTests(unittest.TestCase):
         self.run_check(checker)
         self.assertEqual(self.sent, [])
         self.assertIn("failed (RuntimeError)", self.posted[0])
+
+    def add_adjustment(self, status="Pending", start="2026-12-10T14:00:00-05:00", user=AGENT_DISCORD,
+                       email="someone@example.com"):
+        from database.forms_repository import FormsRepository
+        FormsRepository(database.DB_PATH).init()
+        with database.connect() as con:
+            con.execute(
+                "INSERT INTO form_submissions(submission_id, interaction_id, form_type, form_subtype, discord_user_id, "
+                "discord_username, discord_display_name, employee_email, employee_name, submitted_at_utc, "
+                "submitted_at_et, adjustment_type, start_time_et, message, status, created_at, updated_at) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (f"S{status}{start}", f"I{status}{start}", "when_i_work", "timesheet_adjustment", user, "u", "u", email,
+                 "n", "t", "t", "Missed clock-out", start, "m", status, "t", "t"))
+
+    def test_agent_who_submitted_is_not_dmed(self):
+        self.add_adjustment()
+        self.run_check(self.make({"DRY_RUN_ALERTS": "false"}))
+        self.assertEqual([uid for uid, _ in self.sent], [OWNER])
+        self.assertIn("- __Adjustment already submitted__: Alex Agent", self.sent[0][1])
+        self.assertNotIn("__Not clocked out__", self.sent[0][1])
+
+    def test_submission_matched_by_email(self):
+        self.add_adjustment(user=1, email="nolink@example.com")
+        self.run_check(self.make({"DRY_RUN_ALERTS": "false"}))
+        self.assertIn("- __Adjustment already submitted__: Nora Nolink", self.sent[-1][1])
+
+    def test_rejected_or_other_day_submission_still_dms(self):
+        self.add_adjustment(status="Rejected")
+        self.add_adjustment(start="2026-12-09T14:00:00-05:00")
+        self.run_check(self.make({"DRY_RUN_ALERTS": "false"}))
+        self.assertEqual([uid for uid, _ in self.sent], [AGENT_DISCORD, OWNER])
 
     def test_preview_sends_nothing(self):
         text = asyncio.run(self.make({"DRY_RUN_ALERTS": "false"}).preview(DAY, now=NOW))
