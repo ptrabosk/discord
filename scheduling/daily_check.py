@@ -44,6 +44,9 @@ class Issue:
     scheduled: timedelta = timedelta(0)
     worked: timedelta = timedelta(0)
     scheduled_block: bool = True  # False for time clocked with no matching shift
+    # The span an adjustment request must overlap to cover this issue: the scheduled block, or for unscheduled
+    # time the clocked span.
+    window: tuple[datetime, datetime] | None = None
 
 
 def day_window(day: date) -> tuple[datetime, datetime]:
@@ -103,13 +106,13 @@ def _worked(entries: list[WiwTime]) -> timedelta:
     return sum((e.end - e.start for e in entries if e.end and e.end > e.start), timedelta(0))
 
 
-def _check(location_id, start, end, scheduled, entries, scheduled_block) -> list[Issue]:
+def _check(location_id, start, end, scheduled, entries, scheduled_block, window) -> list[Issue]:
     open_entries = [e for e in entries if e.end is None]
     if open_entries:
-        return [Issue("open", e.location_id, e.start) for e in open_entries]
+        return [Issue("open", e.location_id, e.start, window=window) for e in open_entries]
     worked = _worked(entries)
     if worked - scheduled > GRACE:
-        return [Issue("over", location_id, start, end, scheduled, worked, scheduled_block)]
+        return [Issue("over", location_id, start, end, scheduled, worked, scheduled_block, window)]
     return []
 
 
@@ -132,12 +135,14 @@ def find_issues(day: date, shifts: list[Shift], times: list[WiwTime], excluded_l
         found = []
         for b in blocks:
             if b.entries:
-                found += _check(b.location_id, b.start, b.end, b.end - b.start, b.entries, True)
+                found += _check(b.location_id, b.start, b.end, b.end - b.start, b.entries, True, (b.start, b.end))
         by_location = defaultdict(list)
         for e in unscheduled:
             by_location[e.location_id].append(e)
         for location_id, items in by_location.items():
-            found += _check(location_id, min(e.start for e in items), None, timedelta(0), items, False)
+            first = min(e.start for e in items)
+            last = max(e.end or e.start for e in items)
+            found += _check(location_id, first, None, timedelta(0), items, False, (first, last))
         if found:
             issues[user_id] = sorted(found, key=lambda i: i.start)
     return issues
@@ -150,6 +155,14 @@ CATEGORIES = (
     ("over", "Worked more than scheduled", "worked more than scheduled"),
 )
 SUBMITTED = "adjustment submitted"
+# Agents type the shift times on the adjustment form, so allow this much either side when matching.
+MATCH_SLACK = timedelta(minutes=30)
+
+
+def covered(issue: Issue, requests: list[tuple[datetime, datetime]]) -> bool:
+    """Whether an adjustment request's shift (start, end) overlaps the issue's shift, give or take MATCH_SLACK."""
+    lo, hi = issue.window or (issue.start, issue.end or issue.start)
+    return any(start - MATCH_SLACK <= hi and lo <= end + MATCH_SLACK for start, end in requests)
 DELIVERED = {"DM sent", "would DM", "DM already sent", SUBMITTED}
 
 
@@ -176,20 +189,19 @@ def agent_message(day: date, issues: list[Issue], today: date | None = None) -> 
             "server channel where you have permission to post by running **/workflow**.")
 
 
-def summary_message(day: date, rows: list[tuple[str, str, list[Issue]]]) -> str:
-    """rows: (person name, delivery status, issues). Names grouped by kind of problem."""
+def summary_message(day: date, rows: list[tuple[str, str, list[Issue], list[Issue]]]) -> str:
+    """rows: (person name, delivery status, issues still open, issues an adjustment request already covers)."""
     if not rows:
         return f"{_title(day)}\nNobody flagged."
     lines = [_title(day)]
-    open_rows = [r for r in rows if r[1] != SUBMITTED]
     for key, heading, _ in CATEGORIES:
-        names = sorted({name for name, _, issues in open_rows if any(category(i) == key for i in issues)}, key=str.lower)
+        names = sorted({r[0] for r in rows if any(category(i) == key for i in r[2])}, key=str.lower)
         if names:
             lines.append(f"- __{heading}__: {', '.join(names)}")
-    submitted = sorted({name for name, status, _ in rows if status == SUBMITTED}, key=str.lower)
+    submitted = sorted({r[0] for r in rows if r[3]}, key=str.lower)
     if submitted:
         lines.append(f"- __Adjustment already submitted__: {', '.join(submitted)}")
-    undelivered = sorted((f"{name} ({status})" for name, status, _ in rows if status not in DELIVERED), key=str.lower)
+    undelivered = sorted((f"{r[0]} ({r[1]})" for r in rows if r[1] not in DELIVERED), key=str.lower)
     if undelivered:
         lines.append(f"- __Not DMed__: {', '.join(undelivered)}")
     return "\n".join(lines)

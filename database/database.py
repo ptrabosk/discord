@@ -143,19 +143,19 @@ def mark_wiw_check_sent(day, recipient):
     with connect() as con:
         con.execute("INSERT OR IGNORE INTO wiw_check_sent(day,recipient,sent_at) VALUES(?,?,?)", (day, recipient, now()))
 
-def timesheet_adjusters(day):
-    """(Discord ids, lower-cased emails) of people with a timesheet adjustment request that is not Rejected for a
-    shift starting on `day` (YYYY-MM-DD, New York). The requests are the /workflow When I Work forms."""
+def timesheet_adjustments(since, until):
+    """Timesheet adjustment requests (the /workflow When I Work form) that are not Rejected and whose shift starts
+    between `since` and `until` (YYYY-MM-DD, New York, inclusive), as
+    (discord_user_id, lower-cased email, start_time_et, end_time_et) with ISO times."""
     try:
         with connect() as con:
-            rows = con.execute(
-                "SELECT discord_user_id, lower(employee_email) FROM form_submissions "
-                "WHERE form_type='when_i_work' AND form_subtype='timesheet_adjustment' "
-                "AND status != 'Rejected' AND substr(start_time_et, 1, 10) = ?",
-                (day,),
+            return con.execute(
+                "SELECT discord_user_id, lower(employee_email), start_time_et, end_time_et FROM form_submissions "
+                "WHERE form_type='when_i_work' AND form_subtype='timesheet_adjustment' AND status != 'Rejected' "
+                "AND substr(start_time_et, 1, 10) BETWEEN ? AND ?",
+                (since, until),
             ).fetchall()
     except sqlite3.OperationalError as exc:
         if "no such table" not in str(exc):
             raise
-        return set(), set()  # forms not set up in this database yet
-    return {r[0] for r in rows}, {r[1] for r in rows if r[1]}
+        return []  # forms not set up in this database yet

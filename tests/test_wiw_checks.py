@@ -126,9 +126,9 @@ class MessageTests(unittest.TestCase):
         self.assertIn("- You worked without a scheduled shift and have not clocked out on Thu Dec 10, 2026.", text)
 
     def test_summary_groups_names_by_kind(self):
-        rows = [("Zoe", "DM sent", self.over()), ("Al", "DM sent", self.over()),
-                ("Bo", "no Discord link", check([], [entry("09:00", None)])),
-                ("Cy", "DM failed", check([], [entry("09:00", "10:00")]))]
+        rows = [("Zoe", "DM sent", self.over(), []), ("Al", "DM sent", self.over(), []),
+                ("Bo", "no Discord link", check([], [entry("09:00", None)]), []),
+                ("Cy", "DM failed", check([], [entry("09:00", "10:00")]), [])]
         self.assertEqual(summary_message(DAY, rows), "\n".join([
             "**When I Work timesheet check for Thu Dec 10, 2026**",
             "- __Clocked in without a scheduled shift__: Cy",
@@ -138,7 +138,7 @@ class MessageTests(unittest.TestCase):
         ]))
 
     def test_submitted_agents_listed_separately(self):
-        rows = [("Al", "DM sent", self.over()), ("Bo", "adjustment submitted", self.over())]
+        rows = [("Al", "DM sent", self.over(), []), ("Bo", "adjustment submitted", [], self.over())]
         text = summary_message(DAY, rows)
         self.assertIn("- __Worked more than scheduled__: Al\n", text)
         self.assertIn("- __Adjustment already submitted__: Bo", text)
@@ -146,6 +146,20 @@ class MessageTests(unittest.TestCase):
 
     def test_empty_summary(self):
         self.assertIn("Nobody flagged", summary_message(DAY, []))
+
+
+class CoverageTests(unittest.TestCase):
+    def test_only_the_matching_shift_is_covered(self):
+        from scheduling.daily_check import covered
+        issues = check([shift("14:00", "16:00"), shift("18:00", "20:00")],
+                       [entry("14:00", "16:20"), entry("18:00", None)])
+        request = [(at("14:00"), at("16:00"))]
+        self.assertEqual([covered(i, request) for i in issues], [True, False])
+
+    def test_open_entry_matched_through_its_shift(self):
+        from scheduling.daily_check import covered
+        issues = check([shift("14:00", "18:00")], [entry("13:55", None)])
+        self.assertTrue(covered(issues[0], [(at("14:00"), at("18:00"))]))
 
 
 class ScheduleTests(unittest.TestCase):
@@ -300,18 +314,18 @@ class RunTests(unittest.TestCase):
         self.assertEqual(self.sent, [])
         self.assertIn("failed (RuntimeError)", self.posted[0])
 
-    def add_adjustment(self, status="Pending", start="2026-12-10T14:00:00-05:00", user=AGENT_DISCORD,
-                       email="someone@example.com"):
+    def add_adjustment(self, status="Pending", start="2026-12-10T14:00:00-05:00", end="2026-12-10T16:00:00-05:00",
+                       user=AGENT_DISCORD, email="someone@example.com"):
         from database.forms_repository import FormsRepository
         FormsRepository(database.DB_PATH).init()
         with database.connect() as con:
             con.execute(
                 "INSERT INTO form_submissions(submission_id, interaction_id, form_type, form_subtype, discord_user_id, "
                 "discord_username, discord_display_name, employee_email, employee_name, submitted_at_utc, "
-                "submitted_at_et, adjustment_type, start_time_et, message, status, created_at, updated_at) "
-                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                (f"S{status}{start}", f"I{status}{start}", "when_i_work", "timesheet_adjustment", user, "u", "u", email,
-                 "n", "t", "t", "Missed clock-out", start, "m", status, "t", "t"))
+                "submitted_at_et, adjustment_type, start_time_et, end_time_et, message, status, created_at, updated_at) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (f"S{status}{start}{user}", f"I{status}{start}{user}", "when_i_work", "timesheet_adjustment", user, "u",
+                 "u", email, "n", "t", "t", "Missed clock-out", start, end, "m", status, "t", "t"))
 
     def test_agent_who_submitted_is_not_dmed(self):
         self.add_adjustment()
@@ -321,15 +335,27 @@ class RunTests(unittest.TestCase):
         self.assertNotIn("__Not clocked out__", self.sent[0][1])
 
     def test_submission_matched_by_email(self):
-        self.add_adjustment(user=1, email="nolink@example.com")
+        self.add_adjustment(user=1, email="nolink@example.com", start="2026-12-10T09:00:00-05:00",
+                            end="2026-12-10T10:00:00-05:00")
         self.run_check(self.make({"DRY_RUN_ALERTS": "false"}))
         self.assertIn("- __Adjustment already submitted__: Nora Nolink", self.sent[-1][1])
 
     def test_rejected_or_other_day_submission_still_dms(self):
         self.add_adjustment(status="Rejected")
-        self.add_adjustment(start="2026-12-09T14:00:00-05:00")
+        self.add_adjustment(start="2026-12-09T14:00:00-05:00", end="2026-12-09T16:00:00-05:00")
         self.run_check(self.make({"DRY_RUN_ALERTS": "false"}))
         self.assertEqual([uid for uid, _ in self.sent], [AGENT_DISCORD, OWNER])
+
+    def test_request_for_another_shift_that_day_still_dms(self):
+        self.add_adjustment(start="2026-12-10T18:00:00-05:00", end="2026-12-10T20:00:00-05:00")
+        self.run_check(self.make({"DRY_RUN_ALERTS": "false"}))
+        self.assertEqual([uid for uid, _ in self.sent], [AGENT_DISCORD, OWNER])
+        self.assertNotIn("Adjustment already submitted", self.sent[-1][1])
+
+    def test_request_times_within_slack_cover_the_shift(self):
+        self.add_adjustment(start="2026-12-10T16:20:00-05:00", end="2026-12-10T17:00:00-05:00")
+        self.run_check(self.make({"DRY_RUN_ALERTS": "false"}))
+        self.assertEqual([uid for uid, _ in self.sent], [OWNER])
 
     def test_preview_sends_nothing(self):
         text = asyncio.run(self.make({"DRY_RUN_ALERTS": "false"}).preview(DAY, now=NOW))

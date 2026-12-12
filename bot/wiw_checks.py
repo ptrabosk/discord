@@ -1,7 +1,7 @@
 """Nightly When I Work timesheet check at 3:00 New York time, for the day before.
 
 Flags time entries still clocked in and blocks clocked more than 15 minutes over schedule (rules in
-scheduling/daily_check.py), skipping the Fashion Nova and Admin locations. Each flagged agent gets a DM (unless they already requested a timesheet adjustment for that day) and one summary is posted to WIW_CHECKS_SUMMARY_CHANNEL_ID (the owner is DMed if it is unset). While DRY_RUN_ALERTS
+scheduling/daily_check.py), skipping the Fashion Nova and Admin locations. Each flagged agent gets a DM about the shifts no timesheet adjustment request covers yet, and one summary is posted to WIW_CHECKS_SUMMARY_CHANNEL_ID (the owner is DMed if it is unset). While DRY_RUN_ALERTS
 is on (the default), every DM goes to DRY_RUN_ALERTS_USER_ID instead and no agent or owner is messaged.
 """
 import asyncio
@@ -14,11 +14,11 @@ from discord.ext import tasks
 
 from bot.permissions import is_admin
 from bot.shift_releases import split_message
-from database.database import (audit, get_verified_by_email, mark_wiw_check_sent, timesheet_adjusters,
+from database.database import (audit, get_verified_by_email, mark_wiw_check_sent, timesheet_adjustments,
                                wiw_check_was_sent)
 from integrations.google_sheets import field, truthy
-from scheduling.daily_check import (SUBMITTED, agent_message, day_label, day_window, find_issues, summary_message,
-                                    to_shifts)
+from scheduling.daily_check import (SUBMITTED, agent_message, covered, day_label, day_window, find_issues,
+                                    summary_message, to_shifts)
 from scheduling.time import TZ
 
 log = logging.getLogger(__name__)
@@ -42,6 +42,14 @@ def dry_run_from_env():
 
 def previous_day(now):
     return (now.astimezone(TZ) - datetime.timedelta(days=1)).date()
+
+
+def _request_window(start, end):
+    """An adjustment request's (start, end) as datetimes, or None if either cannot be read."""
+    try:
+        return datetime.datetime.fromisoformat(start), datetime.datetime.fromisoformat(end)
+    except (TypeError, ValueError):
+        return None
 
 
 def _discord_id(value):
@@ -129,22 +137,27 @@ class WiwDailyCheck:
     async def _rows(self, day, now):
         _, people, issues = await self.gather(day, now)
         ids = await asyncio.to_thread(self.discord_ids) if issues else {}
-        submitted_ids, submitted_emails = timesheet_adjusters(day.isoformat())
+        # A shift can start the evening before and run into the day, so look one day either side.
+        one = datetime.timedelta(days=1)
+        requests = timesheet_adjustments((day - one).isoformat(), (day + one).isoformat())
         rows = []
         for wiw_id, found in issues.items():
             person = people.get(wiw_id)
             name = (person.name or person.email) if person else f"When I Work user {wiw_id}"
             email = person.email if person else ""
             discord_id = self.lookup(ids, email)
-            submitted = discord_id in submitted_ids or (email and email in submitted_emails)
-            rows.append((wiw_id, name, discord_id, found, bool(submitted)))
+            mine = [_request_window(start, end) for uid, mail, start, end in requests
+                    if (discord_id and uid == discord_id) or (email and mail == email)]
+            mine = [w for w in mine if w]
+            done = [i for i in found if covered(i, mine)]
+            rows.append((wiw_id, name, discord_id, [i for i in found if i not in done], done))
         return rows
 
     async def preview(self, day, now=None):
         """The summary that a run would send, without sending or recording anything."""
         rows = await self._rows(day, now or datetime.datetime.now(TZ))
-        shown = [(name, SUBMITTED if submitted else "would DM" if discord_id else "no Discord link", found)
-                 for _, name, discord_id, found, submitted in rows]
+        shown = [(name, SUBMITTED if not remaining else "would DM" if discord_id else "no Discord link", remaining, done)
+                 for _, name, discord_id, remaining, done in rows]
         return summary_message(day, shown)
 
     async def run(self, day, by="schedule", now=None):
@@ -166,10 +179,10 @@ class WiwDailyCheck:
 
             prefix = "dry:" if self.dry_run else ""
             summary_rows, sent, failed = [], 0, 0
-            for wiw_id, name, discord_id, found, submitted in rows:
+            for wiw_id, name, discord_id, found, done in rows:
                 key = f"{prefix}agent:{wiw_id}"
-                if submitted:
-                    status = SUBMITTED  # already asked for a timesheet adjustment for this day: no DM
+                if not found:
+                    status = SUBMITTED  # every problem is covered by an adjustment request: no DM
                 elif discord_id is None:
                     status = "no Discord link"
                 elif wiw_check_was_sent(d, key):
@@ -185,7 +198,7 @@ class WiwDailyCheck:
                     else:
                         status, failed = "DM failed", failed + 1
                         audit(discord_id, None, "WIW_CHECK_DM_FAILED", f"Day={d}; dry_run={self.dry_run}")
-                summary_rows.append((name, status, found))
+                summary_rows.append((name, status, found, done))
 
             summary = summary_message(day, summary_rows)
             if self.dry_run:
