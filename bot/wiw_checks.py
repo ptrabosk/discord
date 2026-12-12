@@ -204,25 +204,45 @@ class WiwDailyCheck:
         await self.bot.wait_until_ready()
 
 
-def parse_day(text, now):
-    """A past New York date from YYYY-MM-DD (default yesterday), or an error message."""
+MAX_DAYS = 31
+
+
+def parse_days(text, now):
+    """Past New York dates, oldest first, from "YYYY-MM-DD", a comma list, or a range "YYYY-MM-DD..YYYY-MM-DD"
+    (default yesterday); or an error message."""
     today = now.astimezone(TZ).date()
-    if not text:
-        return previous_day(now)
+    if not text or not text.strip():
+        return [previous_day(now)]
+    days = set()
     try:
-        day = datetime.date.fromisoformat(text.strip())
+        for part in text.replace(" ", "").split(","):
+            if not part:
+                continue
+            if ".." in part:
+                first, last = (datetime.date.fromisoformat(x) for x in part.split("..", 1))
+                if last < first:
+                    return f"The range {part} ends before it starts."
+                if (last - first).days >= MAX_DAYS:
+                    return f"At most {MAX_DAYS} days at a time."
+                days.update(first + datetime.timedelta(days=i) for i in range((last - first).days + 1))
+            else:
+                days.add(datetime.date.fromisoformat(part))
     except ValueError:
-        return "Give the day as YYYY-MM-DD."
-    if day >= today:
-        return "Only a day that has ended can be checked."
-    return day
+        return "Give days as YYYY-MM-DD, a comma list, or a range like 2026-12-07..2026-12-11."
+    if not days:
+        return [previous_day(now)]
+    if max(days) >= today:
+        return "Only days that have ended can be checked."
+    if len(days) > MAX_DAYS:
+        return f"At most {MAX_DAYS} days at a time."
+    return sorted(days)
 
 
 def register_wiw_checks(bot, checker):
 
     @bot.tree.command(name="wiw_check", description="Preview the nightly When I Work timesheet check, or run it now")
     @discord.app_commands.describe(
-        day="YYYY-MM-DD; default yesterday",
+        day="YYYY-MM-DD, a comma list, or a range like 2026-12-07..2026-12-11; default yesterday",
         send="True sends the DMs and summary now; default shows a private preview",
     )
     async def wiw_check(interaction: discord.Interaction, day: str = None, send: bool = False):
@@ -230,20 +250,22 @@ def register_wiw_checks(bot, checker):
             await interaction.response.send_message("Not authorized.", ephemeral=True)
             return
         await interaction.response.defer(ephemeral=True, thinking=True)
-        parsed = parse_day(day, datetime.datetime.now(TZ))
-        if isinstance(parsed, str):
-            await interaction.followup.send(parsed, ephemeral=True)
+        days = parse_days(day, datetime.datetime.now(TZ))
+        if isinstance(days, str):
+            await interaction.followup.send(days, ephemeral=True)
             return
         if send:
-            result = await checker.run(parsed, by=str(interaction.user.id))
-            await interaction.followup.send(f"{result}\n{checker.mode_line()}", ephemeral=True)
+            results = [await checker.run(d, by=str(interaction.user.id)) for d in days]
+            for part in split_message("\n".join(results + [checker.mode_line()])):
+                await interaction.followup.send(part, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
             return
-        try:
-            text = await checker.preview(parsed)
-        except Exception as exc:
-            log.exception("WIW check preview failed")
-            await interaction.followup.send(f"Preview failed: {type(exc).__name__}", ephemeral=True)
-            return
-        await interaction.followup.send(f"Preview, nothing sent. {checker.mode_line()}", ephemeral=True)
-        for part in split_message(text):
-            await interaction.followup.send(part, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+        await interaction.followup.send(f"Preview of {len(days)} day(s), nothing sent. {checker.mode_line()}",
+                                        ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+        for d in days:
+            try:
+                text = await checker.preview(d)
+            except Exception as exc:
+                log.exception("WIW check preview failed")
+                text = f"Preview for {d} failed: {type(exc).__name__}"
+            for part in split_message(text):
+                await interaction.followup.send(part, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())

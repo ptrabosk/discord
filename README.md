@@ -111,7 +111,7 @@ Each flagged agent gets a DM, and one summary is posted to the channel `WIW_CHEC
 
 Settings: `WIW_CHECKS_ENABLED=true` turns the check on. It also needs the weekly-schedule settings. **`DRY_RUN_ALERTS` is on unless set to `false`**: while it is on, every agent DM and the summary go only to `DRY_RUN_ALERTS_USER_ID`, prefixed `[DRY RUN]`. Restart after changing any of these.
 
-Admins can run `/wiw_check` (optional `day:YYYY-MM-DD`, default yesterday) to see a private preview, or `/wiw_check send:true` to run it now, for example after the bot was down at 3:00.
+Admins can run `/wiw_check` to see a private preview, or `/wiw_check send:true` to run it now, for example after the bot was down at 3:00. `day` defaults to yesterday and takes one date (`2026-12-07`), a comma list (`2026-12-07,2026-12-09`), or a range (`2026-12-07..2026-12-11`), up to 31 days. Only days that have ended can be checked. A day already sent is not sent again.
 
 ## Agent forms
 

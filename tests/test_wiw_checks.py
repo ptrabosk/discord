@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import discord
 
 from bot import wiw_checks
-from bot.wiw_checks import SEND_AT, WiwDailyCheck, parse_day, previous_day
+from bot.wiw_checks import SEND_AT, WiwDailyCheck, parse_days, previous_day
 from database import database
 from scheduling.daily_check import Shift, agent_message, build_blocks, find_issues, summary_message
 from scheduling.time import TZ
@@ -148,11 +148,18 @@ class ScheduleTests(unittest.TestCase):
     def test_checks_previous_day(self):
         self.assertEqual(previous_day(NOW), DAY)
 
-    def test_parse_day(self):
-        self.assertEqual(parse_day(None, NOW), DAY)
-        self.assertEqual(parse_day("2026-12-01", NOW), datetime.date(2026, 12, 1))
-        self.assertIsInstance(parse_day("2026-12-11", NOW), str)  # today has not ended
-        self.assertIsInstance(parse_day("12/10", NOW), str)
+    def test_parse_days(self):
+        d = datetime.date
+        self.assertEqual(parse_days(None, NOW), [DAY])
+        self.assertEqual(parse_days("2026-12-01", NOW), [d(2026, 12, 1)])
+        self.assertEqual(parse_days("2026-12-09, 2026-12-01,2026-12-09", NOW), [d(2026, 12, 1), d(2026, 12, 9)])
+        self.assertEqual(parse_days("2026-12-07..2026-12-10", NOW), [d(2026, 12, 7), d(2026, 12, 8), d(2026, 12, 9), DAY])
+        self.assertEqual(parse_days("2026-11-30..2026-12-01,2026-12-05", NOW),
+                         [d(2026, 11, 30), d(2026, 12, 1), d(2026, 12, 5)])
+
+    def test_parse_days_rejects(self):
+        for text in ("2026-12-11", "2026-12-10..2026-12-11", "12/10", "2026-12-09..2026-12-01", "2026-10-01..2026-12-01"):
+            self.assertIsInstance(parse_days(text, NOW), str, text)
 
 
 OWNER, DRY_USER, AGENT_DISCORD = 500, 600, 700
