@@ -5,6 +5,8 @@ POST https://api.login.wheniwork.com/login with W-Key and {email, password} -> t
 GET /2/login -> users[0].id; every /2 call then sends `Authorization: Bearer <token>` and `W-UserId`.
 Shifts: GET /2/shifts?start&end&user_id&unpublished, POST /2/shifts, DELETE /2/shifts/{id};
 times are RFC 2822 strings (start_time / end_time).
+The nightly timesheet check (bot/wiw_checks.py) also reads /2/users, /2/locations, /2/shifts and /2/times, read-only.
+A time entry still clocked in comes back with end_time null and length 0.
 """
 import logging
 from dataclasses import dataclass
@@ -41,8 +43,31 @@ class WiwUser:
         return location_id in self.location_ids
 
 
+@dataclass(frozen=True)
+class WiwPerson:
+    id: int
+    email: str
+    name: str
+
+
+@dataclass(frozen=True)
+class WiwTime:
+    id: int
+    user_id: int
+    location_id: int
+    start: datetime
+    end: datetime | None  # None while the person is still clocked in
+
+
 class WiwError(Exception):
     pass
+
+
+def _parse(text) -> datetime | None:
+    try:
+        return parsedate_to_datetime(text) if text else None
+    except (TypeError, ValueError):
+        return None
 
 
 def _shift(raw: dict) -> WiwShift:
@@ -104,6 +129,38 @@ class WiwClient:
             if str(user.get("email") or "").strip().lower() == wanted:
                 return WiwUser(int(user["id"]), frozenset(int(x) for x in user.get("locations") or []))
         return None
+
+    async def list_people(self) -> dict[int, WiwPerson]:
+        data = await self._request("GET", "/2/users")
+        people = {}
+        for user in data.get("users") or []:
+            first = user.get("first_name") or user.get("firstname") or ""
+            last = user.get("last_name") or user.get("lastname") or ""
+            name = f"{str(first).strip()} {str(last).strip()}".strip()
+            people[int(user["id"])] = WiwPerson(int(user["id"]), str(user.get("email") or "").strip().lower(), name)
+        return people
+
+    async def list_locations(self) -> dict[int, str]:
+        data = await self._request("GET", "/2/locations")
+        return {int(loc["id"]): str(loc.get("name") or "") for loc in data.get("locations") or [] if not loc.get("is_deleted")}
+
+    async def list_all_shifts(self, lo: datetime, hi: datetime) -> list[WiwShift]:
+        """Every person's published shifts in the window; open (unassigned) shifts are left out."""
+        data = await self._request("GET", "/2/shifts", params={"start": lo.isoformat(), "end": hi.isoformat()})
+        return [_shift(raw) for raw in data.get("shifts") or []
+                if raw.get("published", True) and not raw.get("is_open") and raw.get("user_id")]
+
+    async def list_times(self, lo: datetime, hi: datetime) -> list[WiwTime]:
+        """Time entries overlapping the window. Entries whose start cannot be read are skipped."""
+        data = await self._request("GET", "/2/times", params={"start": lo.isoformat(), "end": hi.isoformat()})
+        times = []
+        for raw in data.get("times") or []:
+            start = _parse(raw.get("start_time"))
+            if start is None or not raw.get("user_id"):
+                continue
+            times.append(WiwTime(int(raw["id"]), int(raw["user_id"]), int(raw.get("location_id") or 0),
+                                 start, _parse(raw.get("end_time"))))
+        return times
 
     async def list_shifts(self, user_id: int, location_id: int, start: date, end: date) -> list[WiwShift]:
         """The user's shifts on one schedule (location), starting from `start` through the end of `end` (New York)."""

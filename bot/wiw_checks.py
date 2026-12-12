@@ -1,0 +1,233 @@
+"""Nightly When I Work timesheet check at 3:00 New York time, for the day before.
+
+Flags time entries still clocked in and blocks clocked more than 15 minutes over schedule (rules in
+scheduling/daily_check.py). Each flagged agent gets a DM and the owner gets one summary. While DRY_RUN_ALERTS
+is on (the default), every DM goes to DRY_RUN_ALERTS_USER_ID instead and no agent or owner is messaged.
+"""
+import asyncio
+import datetime
+import logging
+import os
+
+import discord
+from discord.ext import tasks
+
+from bot.permissions import is_admin
+from bot.shift_releases import split_message
+from database.database import audit, get_verified_by_email, mark_wiw_check_sent, wiw_check_was_sent
+from integrations.google_sheets import field, truthy
+from scheduling.daily_check import agent_message, day_label, day_window, find_issues, summary_message, to_shifts
+from scheduling.time import TZ
+
+log = logging.getLogger(__name__)
+
+SEND_AT = datetime.time(3, 0, tzinfo=TZ)
+# Entries that start late on the day can run past midnight; fetch far enough to see their ends.
+FETCH_PAST_MIDNIGHT = datetime.timedelta(hours=6)
+EMAIL_COLUMNS = ("Email", "Attentive Email", "Concierge Email")
+
+
+def wiw_checks_enabled():
+    return truthy(os.getenv("WIW_CHECKS_ENABLED", ""))
+
+
+def dry_run_from_env():
+    """On unless DRY_RUN_ALERTS is explicitly false, so a missing setting can never message agents."""
+    return os.getenv("DRY_RUN_ALERTS", "true").strip().lower() not in {"false", "0", "no", "off"}
+
+
+def previous_day(now):
+    return (now.astimezone(TZ) - datetime.timedelta(days=1)).date()
+
+
+def _discord_id(value):
+    text = str(value or "").strip().lstrip("'")
+    return int(text) if text.isdigit() else None
+
+
+class WiwDailyCheck:
+    def __init__(self, bot, wiw, owner_user_id):
+        self.bot = bot
+        self.wiw = wiw  # scheduling.wiw.WiwClient
+        self.owner_user_id = owner_user_id
+        self.dry_run = dry_run_from_env()
+        self.dry_run_user_id = _discord_id(os.getenv("DRY_RUN_ALERTS_USER_ID", ""))
+        self.exclude = os.getenv("WIW_CHECKS_EXCLUDE_LOCATION", "Fashion Nova").strip().lower()
+        self._lock = asyncio.Lock()
+
+    @property
+    def summary_recipient(self):
+        return self.dry_run_user_id if self.dry_run else self.owner_user_id
+
+    def mode_line(self):
+        if self.dry_run:
+            return f"Dry run: every DM goes to <@{self.dry_run_user_id}>." if self.dry_run_user_id else \
+                "Dry run, but DRY_RUN_ALERTS_USER_ID is not set: nothing will be sent."
+        return f"Live: flagged agents are DMed and the summary goes to <@{self.owner_user_id}>."
+
+    async def gather(self, day, now):
+        """(location names, people, issues per WIW user id) for one New York day."""
+        lo, hi = day_window(day)
+        locations = await self.wiw.list_locations()
+        excluded = {i for i, name in locations.items() if self.exclude and self.exclude in name.lower()}
+        people = await self.wiw.list_people()
+        shifts = await self.wiw.list_all_shifts(lo, hi)
+        times = await self.wiw.list_times(lo, hi + FETCH_PAST_MIDNIGHT)
+        return locations, people, find_issues(day, to_shifts(shifts), times, excluded, now)
+
+    def discord_ids(self):
+        """Lower-cased email -> Discord user id, from every email column of the Access sheet."""
+        ids = {}
+        for record in self.bot.sheet.all_records():
+            user_id = _discord_id(field(record, "Discord User ID"))
+            if user_id is None:
+                continue
+            for column in EMAIL_COLUMNS:
+                email = field(record, column).lower()
+                if email:
+                    ids.setdefault(email, user_id)
+        return ids
+
+    @staticmethod
+    def lookup(ids, email):
+        if not email:
+            return None
+        if email in ids:
+            return ids[email]
+        row = get_verified_by_email(email)
+        return row[0] if row else None
+
+    async def _dm(self, user_id, text):
+        try:
+            user = self.bot.get_user(user_id) or await self.bot.fetch_user(user_id)
+            for part in split_message(text):
+                await user.send(part, allowed_mentions=discord.AllowedMentions.none())
+            return True
+        except (discord.Forbidden, discord.NotFound, discord.HTTPException):
+            log.warning("WIW check: could not DM user %s", user_id)
+            return False
+
+    async def _rows(self, day, now):
+        locations, people, issues = await self.gather(day, now)
+        ids = await asyncio.to_thread(self.discord_ids) if issues else {}
+        rows = []
+        for wiw_id, found in issues.items():
+            person = people.get(wiw_id)
+            name = (person.name or person.email) if person else f"When I Work user {wiw_id}"
+            rows.append((wiw_id, name, self.lookup(ids, person.email if person else ""), found))
+        return locations, rows
+
+    async def preview(self, day, now=None):
+        """The summary that a run would send, without sending or recording anything."""
+        locations, rows = await self._rows(day, now or datetime.datetime.now(TZ))
+        shown = [(name, "would DM" if discord_id else "no Discord link", found) for _, name, discord_id, found in rows]
+        return summary_message(day, shown, locations)
+
+    async def run(self, day, by="schedule", now=None):
+        """Check `day`, send the DMs and the summary once each, and return a one-line result."""
+        async with self._lock:
+            if self.dry_run and not self.dry_run_user_id:
+                log.error("WIW check: DRY_RUN_ALERTS is on but DRY_RUN_ALERTS_USER_ID is not set; nothing sent")
+                audit(None, None, "WIW_CHECK_FAILED", f"Day={day}; by={by}; dry-run user missing")
+                return "Not run: DRY_RUN_ALERTS is on but DRY_RUN_ALERTS_USER_ID is not set."
+            d = day.isoformat()
+            try:
+                locations, rows = await self._rows(day, now or datetime.datetime.now(TZ))
+            except Exception as exc:
+                log.exception("WIW check for %s failed", d)
+                audit(None, None, "WIW_CHECK_FAILED", f"Day={d}; by={by}; {type(exc).__name__}: {exc}"[:300])
+                await self._dm(self.summary_recipient,
+                               f"When I Work timesheet check for {day_label(day)} failed ({type(exc).__name__}). "
+                               "Details are in the bot log.")
+                return f"Failed: {type(exc).__name__}. Details are in the bot log."
+
+            prefix = "dry:" if self.dry_run else ""
+            summary_rows, sent, failed = [], 0, 0
+            for wiw_id, name, discord_id, found in rows:
+                key = f"{prefix}agent:{wiw_id}"
+                if discord_id is None:
+                    status = "no Discord link"
+                elif wiw_check_was_sent(d, key):
+                    status = "DM already sent"
+                else:
+                    text = agent_message(day, found, locations)
+                    target = discord_id
+                    if self.dry_run:
+                        text, target = f"[DRY RUN] would DM {name}\n{text}", self.dry_run_user_id
+                    if await self._dm(target, text):
+                        mark_wiw_check_sent(d, key)
+                        status, sent = ("would DM" if self.dry_run else "DM sent"), sent + 1
+                    else:
+                        status, failed = "DM failed: DMs closed or user not found", failed + 1
+                        audit(discord_id, None, "WIW_CHECK_DM_FAILED", f"Day={d}; dry_run={self.dry_run}")
+                summary_rows.append((name, status, found))
+
+            summary = summary_message(day, summary_rows, locations)
+            if self.dry_run:
+                summary = f"[DRY RUN]\n{summary}"
+            summary_key = f"{prefix}summary"
+            if not wiw_check_was_sent(d, summary_key) and await self._dm(self.summary_recipient, summary):
+                mark_wiw_check_sent(d, summary_key)
+            audit(None, None, "WIW_CHECK_RAN",
+                  f"Day={d}; by={by}; flagged={len(rows)}; sent={sent}; failed={failed}; dry_run={self.dry_run}")
+            return (f"Checked {d}: {len(rows)} flagged, {sent} DM(s) sent, {failed} failed"
+                    f"{' (dry run)' if self.dry_run else ''}.")
+
+    # Fires daily at 3:00 New York time (DST-aware) and checks the day before.
+    @tasks.loop(time=SEND_AT)
+    async def loop(self):
+        try:
+            await self.run(previous_day(datetime.datetime.now(TZ)))
+        except Exception:
+            # An escaped exception would stop tasks.loop for good.
+            log.exception("WIW check loop failed")
+            audit(None, None, "WIW_CHECK_FAILED", "By=schedule; unexpected error")
+
+    @loop.before_loop
+    async def before_loop(self):
+        await self.bot.wait_until_ready()
+
+
+def parse_day(text, now):
+    """A past New York date from YYYY-MM-DD (default yesterday), or an error message."""
+    today = now.astimezone(TZ).date()
+    if not text:
+        return previous_day(now)
+    try:
+        day = datetime.date.fromisoformat(text.strip())
+    except ValueError:
+        return "Give the day as YYYY-MM-DD."
+    if day >= today:
+        return "Only a day that has ended can be checked."
+    return day
+
+
+def register_wiw_checks(bot, checker):
+
+    @bot.tree.command(name="wiw_check", description="Preview the nightly When I Work timesheet check, or run it now")
+    @discord.app_commands.describe(
+        day="YYYY-MM-DD; default yesterday",
+        send="True sends the DMs and summary now; default shows a private preview",
+    )
+    async def wiw_check(interaction: discord.Interaction, day: str = None, send: bool = False):
+        if not is_admin(interaction):
+            await interaction.response.send_message("Not authorized.", ephemeral=True)
+            return
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        parsed = parse_day(day, datetime.datetime.now(TZ))
+        if isinstance(parsed, str):
+            await interaction.followup.send(parsed, ephemeral=True)
+            return
+        if send:
+            result = await checker.run(parsed, by=str(interaction.user.id))
+            await interaction.followup.send(f"{result}\n{checker.mode_line()}", ephemeral=True)
+            return
+        try:
+            text = await checker.preview(parsed)
+        except Exception as exc:
+            log.exception("WIW check preview failed")
+            await interaction.followup.send(f"Preview failed: {type(exc).__name__}", ephemeral=True)
+            return
+        await interaction.followup.send(f"Preview, nothing sent. {checker.mode_line()}", ephemeral=True)
+        for part in split_message(text):
+            await interaction.followup.send(part, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())

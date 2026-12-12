@@ -1,0 +1,240 @@
+import asyncio
+import datetime
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import discord
+
+from bot import wiw_checks
+from bot.wiw_checks import SEND_AT, WiwDailyCheck, parse_day, previous_day
+from database import database
+from scheduling.daily_check import Shift, agent_message, build_blocks, find_issues, summary_message
+from scheduling.time import TZ
+from scheduling.wiw import WiwPerson, WiwShift, WiwTime
+
+DAY = datetime.date(2026, 12, 10)
+NOW = datetime.datetime(2026, 12, 11, 3, 0, tzinfo=TZ)
+A, B, FN = 1, 2, 99  # locations; FN is Fashion Nova
+LOCATIONS = {A: "White Glove", B: "Professional Services", FN: "Fashion Nova"}
+
+
+def at(hhmm, day=DAY):
+    h, m = map(int, hhmm.split(":"))
+    return datetime.datetime.combine(day, datetime.time(h, m), tzinfo=TZ)
+
+
+def shift(start, end, loc=A, user=7):
+    return Shift(user, loc, at(start), at(end))
+
+
+_ids = iter(range(1000, 100000))
+
+
+def entry(start, end, loc=A, user=7):
+    return WiwTime(next(_ids), user, loc, at(start), at(end) if end else None)
+
+
+def check(shifts, times):
+    return find_issues(DAY, shifts, times, {FN}, NOW).get(7, [])
+
+
+class RuleTests(unittest.TestCase):
+    def test_consecutive_shifts_merge_into_one_block(self):
+        blocks = build_blocks([shift("16:00", "18:00"), shift("14:00", "16:00")])
+        self.assertEqual([(b.start, b.end) for b in blocks], [(at("14:00"), at("18:00"))])
+
+    def test_consecutive_block_within_grace_not_flagged(self):
+        self.assertEqual(check([shift("14:00", "16:00"), shift("16:00", "18:00")], [entry("14:00", "18:15")]), [])
+
+    def test_consecutive_block_over_grace_flagged_on_total(self):
+        issues = check([shift("14:00", "16:00"), shift("16:00", "18:00")], [entry("14:00", "18:16")])
+        self.assertEqual(len(issues), 1)
+        self.assertEqual((issues[0].kind, issues[0].scheduled, issues[0].worked),
+                         ("over", datetime.timedelta(hours=4), datetime.timedelta(hours=4, minutes=16)))
+
+    def test_gap_between_shifts_checks_each_block(self):
+        issues = check([shift("14:00", "16:00"), shift("18:00", "20:00")],
+                       [entry("14:00", "16:20"), entry("18:00", None)])
+        self.assertEqual([(i.kind, i.start) for i in issues], [("over", at("14:00")), ("open", at("18:00"))])
+
+    def test_back_to_back_locations_are_separate_blocks(self):
+        self.assertEqual(check([shift("14:00", "16:00", A), shift("16:00", "18:00", B)],
+                               [entry("14:00", "16:00", A), entry("16:00", "18:10", B)]), [])
+
+    def test_staying_clocked_into_first_location_is_flagged(self):
+        issues = check([shift("14:00", "16:00", A), shift("16:00", "18:00", B)], [entry("14:00", "18:00", A)])
+        self.assertEqual([(i.kind, i.location_id, i.worked) for i in issues], [("over", A, datetime.timedelta(hours=4))])
+
+    def test_two_entries_in_one_block_are_summed(self):
+        issues = check([shift("14:00", "16:00"), shift("16:00", "18:00")],
+                       [entry("14:00", "16:10"), entry("16:10", "18:20")])
+        self.assertEqual(issues[0].worked, datetime.timedelta(hours=4, minutes=20))
+
+    def test_fashion_nova_is_ignored(self):
+        self.assertEqual(check([shift("14:00", "16:00", FN)], [entry("14:00", "20:00", FN), entry("21:00", None, FN)]), [])
+
+    def test_unscheduled_time_over_grace_flagged(self):
+        issues = check([], [entry("10:00", "10:20")])
+        self.assertEqual([(i.kind, i.scheduled_block) for i in issues], [("over", False)])
+
+    def test_unscheduled_time_within_grace_not_flagged(self):
+        self.assertEqual(check([], [entry("10:00", "10:10")]), [])
+
+    def test_open_entry_flagged_and_skips_overtime(self):
+        issues = check([shift("14:00", "16:00")], [entry("14:00", "15:00"), entry("15:00", None)])
+        self.assertEqual([i.kind for i in issues], ["open"])
+
+    def test_zero_length_entry_is_closed(self):
+        e = WiwTime(1, 7, A, at("14:00"), at("14:00"))
+        self.assertEqual(check([shift("14:00", "16:00")], [e]), [])
+
+    def test_entry_past_midnight_counts_toward_its_day(self):
+        e = WiwTime(2, 7, A, at("22:00"), at("01:00", DAY + datetime.timedelta(days=1)))
+        issues = check([shift("22:00", "23:59")], [e])
+        self.assertEqual(issues[0].worked, datetime.timedelta(hours=3))
+
+    def test_other_days_are_ignored(self):
+        e = WiwTime(3, 7, A, at("23:00", DAY - datetime.timedelta(days=1)), None)
+        self.assertEqual(check([], [e]), [])
+
+    def test_dst_day_window(self):
+        day = datetime.date(2026, 11, 1)  # clocks go back: a 25-hour day
+        e = WiwTime(4, 7, A, datetime.datetime.combine(day, datetime.time(23, 30), tzinfo=TZ), None)
+        self.assertEqual(len(find_issues(day, [], [e], set(), NOW).get(7, [])), 1)
+
+    def test_other_users_entries_do_not_mix(self):
+        issues = find_issues(DAY, [shift("14:00", "16:00", user=7)], [entry("14:00", "16:00", user=8)], set(), NOW)
+        self.assertEqual(list(issues), [8])  # user 8 clocked with no shift of their own
+
+
+class MessageTests(unittest.TestCase):
+    def test_agent_message_names_location_and_totals(self):
+        issues = check([shift("14:00", "18:00")], [entry("14:00", "18:32")])
+        text = agent_message(DAY, issues, LOCATIONS)
+        self.assertIn("Thu Dec 10, 2026", text)
+        self.assertIn("White Glove 2:00 PM–6:00 PM: scheduled 4h 00m, clocked 4h 32m (+0h 32m)", text)
+
+    def test_open_message(self):
+        text = agent_message(DAY, check([], [entry("09:05", None)]), LOCATIONS)
+        self.assertIn("Not clocked out: White Glove, clocked in at 9:05 AM.", text)
+
+    def test_empty_summary(self):
+        self.assertIn("nobody flagged", summary_message(DAY, [], LOCATIONS))
+
+
+class ScheduleTests(unittest.TestCase):
+    def test_runs_at_3am_new_york(self):
+        self.assertEqual((SEND_AT.hour, SEND_AT.minute, str(SEND_AT.tzinfo)), (3, 0, "America/New_York"))
+
+    def test_checks_previous_day(self):
+        self.assertEqual(previous_day(NOW), DAY)
+
+    def test_parse_day(self):
+        self.assertEqual(parse_day(None, NOW), DAY)
+        self.assertEqual(parse_day("2026-12-01", NOW), datetime.date(2026, 12, 1))
+        self.assertIsInstance(parse_day("2026-12-11", NOW), str)  # today has not ended
+        self.assertIsInstance(parse_day("12/10", NOW), str)
+
+
+OWNER, DRY_USER, AGENT_DISCORD = 500, 600, 700
+
+
+class RunTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        p = patch.object(database, "DB_PATH", Path(tmp.name) / "test.db")
+        p.start()
+        self.addCleanup(p.stop)
+        database.init_db()
+        self.sent = []
+
+    def make(self, env, dm_fails=()):
+        wiw = MagicMock()
+        wiw.list_locations = AsyncMock(return_value=LOCATIONS)
+        wiw.list_people = AsyncMock(return_value={
+            7: WiwPerson(7, "agent@example.com", "Alex Agent"),
+            8: WiwPerson(8, "nolink@example.com", "Nora Nolink"),
+        })
+        wiw.list_all_shifts = AsyncMock(return_value=[
+            WiwShift(1, 7, A, "Thu, 10 Dec 2026 14:00:00 -0500", "Thu, 10 Dec 2026 16:00:00 -0500")])
+        wiw.list_times = AsyncMock(return_value=[entry("14:00", None, user=7), entry("09:00", "10:00", user=8)])
+        bot = MagicMock()
+        bot.sheet.all_records.return_value = [
+            {"Email": "personal@example.com", "Attentive Email": "agent@example.com", "Discord User ID": f"'{AGENT_DISCORD}"}]
+
+        def user(uid):
+            u = MagicMock()
+
+            async def send(text, **kwargs):
+                if uid in dm_fails:
+                    raise discord.Forbidden(MagicMock(status=403), "closed")
+                self.sent.append((uid, text))
+            u.send = send
+            return u
+        bot.get_user.side_effect = user
+        clean = {k: v for k, v in os.environ.items() if k not in ("DRY_RUN_ALERTS", "DRY_RUN_ALERTS_USER_ID")}
+        with patch.dict(os.environ, {**clean, **env}, clear=True):
+            return WiwDailyCheck(bot, wiw, OWNER)
+
+    def run_check(self, checker):
+        with patch.object(wiw_checks, "audit"):
+            return asyncio.run(checker.run(DAY, now=NOW))
+
+    def test_live_dms_agent_and_owner_summary(self):
+        result = self.run_check(self.make({"DRY_RUN_ALERTS": "false"}))
+        self.assertEqual([uid for uid, _ in self.sent], [AGENT_DISCORD, OWNER])
+        self.assertIn("Not clocked out: White Glove", self.sent[0][1])
+        summary = self.sent[1][1]
+        self.assertIn("**Alex Agent** (DM sent)", summary)
+        self.assertIn("**Nora Nolink** (no Discord link)", summary)
+        self.assertIn("2 flagged, 1 DM(s) sent", result)
+
+    def test_rerun_does_not_send_twice(self):
+        checker = self.make({"DRY_RUN_ALERTS": "false"})
+        self.run_check(checker)
+        self.sent.clear()
+        self.run_check(checker)
+        self.assertEqual(self.sent, [])
+
+    def test_dry_run_by_default_sends_only_to_dry_run_user(self):
+        self.run_check(self.make({"DRY_RUN_ALERTS_USER_ID": str(DRY_USER)}))
+        self.assertEqual({uid for uid, _ in self.sent}, {DRY_USER})
+        self.assertTrue(self.sent[0][1].startswith("[DRY RUN] would DM Alex Agent"))
+        self.assertTrue(self.sent[-1][1].startswith("[DRY RUN]"))
+
+    def test_dry_run_does_not_block_live_dms_later(self):
+        self.run_check(self.make({"DRY_RUN_ALERTS": "true", "DRY_RUN_ALERTS_USER_ID": str(DRY_USER)}))
+        self.sent.clear()
+        self.run_check(self.make({"DRY_RUN_ALERTS": "false"}))
+        self.assertEqual([uid for uid, _ in self.sent], [AGENT_DISCORD, OWNER])
+
+    def test_dry_run_without_user_sends_nothing(self):
+        result = self.run_check(self.make({"DRY_RUN_ALERTS": "true"}))
+        self.assertEqual(self.sent, [])
+        self.assertIn("DRY_RUN_ALERTS_USER_ID is not set", result)
+
+    def test_closed_dms_reported_in_summary(self):
+        self.run_check(self.make({"DRY_RUN_ALERTS": "false"}, dm_fails={AGENT_DISCORD}))
+        self.assertEqual([uid for uid, _ in self.sent], [OWNER])
+        self.assertIn("**Alex Agent** (DM failed", self.sent[0][1])
+
+    def test_wiw_failure_tells_summary_recipient(self):
+        checker = self.make({"DRY_RUN_ALERTS": "false"})
+        checker.wiw.list_locations = AsyncMock(side_effect=RuntimeError("down"))
+        result = self.run_check(checker)
+        self.assertTrue(result.startswith("Failed"))
+        self.assertEqual([uid for uid, _ in self.sent], [OWNER])
+        self.assertIn("failed (RuntimeError)", self.sent[0][1])
+
+    def test_preview_sends_nothing(self):
+        text = asyncio.run(self.make({"DRY_RUN_ALERTS": "false"}).preview(DAY, now=NOW))
+        self.assertEqual(self.sent, [])
+        self.assertIn("**Alex Agent** (would DM)", text)
+
+
+if __name__ == "__main__":
+    unittest.main()

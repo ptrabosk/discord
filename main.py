@@ -20,6 +20,7 @@ from scheduling.config import load_config, scheduling_enabled
 from scheduling.views import register_scheduling
 from scheduling.wiw import WiwClient
 from bot.shift_releases import ShiftReleasePoster, register_shift_releases, shift_releases_enabled
+from bot.wiw_checks import WiwDailyCheck, register_wiw_checks, wiw_checks_enabled
 
 load_dotenv()
 
@@ -41,6 +42,15 @@ def _load_scheduling():
         logging.getLogger(__name__).exception("config/scheduling.json is invalid; /addschedule is disabled")
         return None
 
+def _load_wiw_checks(bot, wiw):
+    """The nightly WIW timesheet check, or None when it is off or the WIW settings are missing (logged)."""
+    if not wiw_checks_enabled():
+        return None
+    if wiw is None:
+        logging.getLogger(__name__).error("WIW_CHECKS_ENABLED is set but the When I Work settings are not; check is off")
+        return None
+    return WiwDailyCheck(bot, wiw, wiw.config.owner_user_id)
+
 intents = discord.Intents.default()
 intents.members = True
 
@@ -53,6 +63,7 @@ class OpsBot(commands.Bot):
         self.reachouts = ReachoutService(self, self.sheet) if reachouts_enabled() else None
         self.scheduling = _load_scheduling()
         self.shift_releases = ShiftReleasePoster(self, self.sheet.client) if shift_releases_enabled() else None
+        self.wiw_checks = _load_wiw_checks(self, self.scheduling)
 
     async def setup_hook(self):
         self.add_view(VerifyView(self.sheet))
@@ -65,6 +76,8 @@ class OpsBot(commands.Bot):
             register_scheduling(self, self.scheduling)
         if self.shift_releases:
             register_shift_releases(self, self.shift_releases)
+        if self.wiw_checks:
+            register_wiw_checks(self, self.wiw_checks)
         guild_obj = discord.Object(id=GUILD_ID)
         self.tree.copy_global_to(guild=guild_obj)
         await self.tree.sync(guild=guild_obj)
@@ -88,6 +101,8 @@ async def on_ready():
         bot._reachout_loop.loop.start()
     if bot.shift_releases and not bot.shift_releases.loop.is_running():
         bot.shift_releases.loop.start()
+    if bot.wiw_checks and not bot.wiw_checks.loop.is_running():
+        bot.wiw_checks.loop.start()
 
 @bot.event
 async def on_member_remove(member):

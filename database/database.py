@@ -43,6 +43,12 @@ def init_db():
             action TEXT NOT NULL,
             details TEXT
         );
+        CREATE TABLE IF NOT EXISTS wiw_check_sent (
+            day TEXT NOT NULL,
+            recipient TEXT NOT NULL,
+            sent_at TEXT NOT NULL,
+            PRIMARY KEY (day, recipient)
+        );
         """)
 
 def now():
@@ -127,3 +133,12 @@ def increment_attempts(user_id):
 def delete_code(user_id):
     with connect() as con:
         con.execute("DELETE FROM verification_codes WHERE discord_user_id=?", (user_id,))
+
+def wiw_check_was_sent(day, recipient):
+    """Whether the nightly When I Work check already sent this message (recipient key) for this day."""
+    with connect() as con:
+        return con.execute("SELECT 1 FROM wiw_check_sent WHERE day=? AND recipient=?", (day, recipient)).fetchone() is not None
+
+def mark_wiw_check_sent(day, recipient):
+    with connect() as con:
+        con.execute("INSERT OR IGNORE INTO wiw_check_sent(day,recipient,sent_at) VALUES(?,?,?)", (day, recipient, now()))

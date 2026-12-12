@@ -98,6 +98,21 @@ Only verified members whose email is listed in `WGSHIFTS_ALLOWED_EMAILS` (comma-
 
 `/wgvideos` uses the same email list. It opens **Video Submissions** with two link boxes, **Without AI** and **With AI** (one http(s) link each), and posts both to `#wg-apps`.
 
+## Nightly When I Work timesheet check
+
+At 3:00 New York time the bot reads the day before from the When I Work API (`/2/locations`, `/2/users`, `/2/shifts`, `/2/times`) and flags two things:
+
+- **Not clocked out**: a time entry with no end time.
+- **Over schedule**: more than 15 minutes clocked above scheduled time.
+
+Hours are compared per block, not per shift. At one location, shifts that touch or overlap are one block (2-4pm and 4-6pm is one 4-hour block). Shifts with a gap between them, and back-to-back shifts at different locations, are separate blocks. Each time entry counts toward the same-location block it overlaps most. Time clocked with no matching shift counts as 0 scheduled hours. Locations whose name contains `WIW_CHECKS_EXCLUDE_LOCATION` (default `Fashion Nova`) are skipped. Clocking less than scheduled is not flagged.
+
+Each flagged agent gets a DM, and `SCHEDULE_OWNER_USER_ID` gets one summary. The agent is found by matching their When I Work email against the Access sheet's `Email`, `Attentive Email` and `Concierge Email` columns (its `Discord User ID`), then the verified records. Agents with no match are listed in the summary as "no Discord link". Each DM is sent once per day: reruns skip it (table `wiw_check_sent`).
+
+Settings: `WIW_CHECKS_ENABLED=true` turns the check on. It also needs the weekly-schedule settings. **`DRY_RUN_ALERTS` is on unless set to `false`**: while it is on, every agent DM and the summary go only to `DRY_RUN_ALERTS_USER_ID`, prefixed `[DRY RUN]`. Restart after changing any of these.
+
+Admins can run `/wiw_check` (optional `day:YYYY-MM-DD`, default yesterday) to see a private preview, or `/wiw_check send:true` to run it now, for example after the bot was down at 3:00.
+
 ## Agent forms
 
 Verified agents start Timesheet Adjustments, Emergency Shift Releases, and Qs & Feedback
@@ -282,6 +297,7 @@ Members with `Ops Bot Admin` or Discord Administrator can use:
 
 - `/access_status @member`
 - `/access_sync @member`
+- `/wiw_check [day] [send]` (when the nightly When I Work check is enabled).
 - `/reachout_status reachout_id`, `/reachout_poll`, `/reachout_sync`, `/reachout_retry_failed` (when reachouts are enabled).
   `/reachout_poll` is the only command that releases ticked rows and sends. `/reachout_sync` rewrites the Sheets tabs from the database and sends nothing. The bot never polls Sheets on its own.
 
