@@ -194,6 +194,15 @@ def covered(issue: Issue, requests: list[tuple[datetime, datetime]]) -> bool:
     """Whether an adjustment request's shift (start, end) overlaps the issue's shift, give or take MATCH_SLACK."""
     lo, hi = issue.window or (issue.start, issue.end or issue.start)
     return any(start - MATCH_SLACK <= hi and lo <= end + MATCH_SLACK for start, end in requests)
+def released(issue: Issue, starts: list[datetime]) -> bool:
+    """Whether a "didn't clock in" block was given up through an emergency shift release: a release for a shift
+    starting inside the block (or up to MATCH_SLACK before it)."""
+    if issue.kind != "missed":
+        return False
+    lo, hi = issue.window or (issue.start, issue.end or issue.start)
+    return any(lo - MATCH_SLACK <= start < hi for start in starts)
+
+
 DELIVERED = {"DM sent", "would DM", "DM already sent", SUBMITTED}
 
 

@@ -160,6 +160,24 @@ def pending_adjustments(since, until):
         return []
 
 
+def emergency_releases(since, until):
+    """Emergency shift releases (the /workflow When I Work form) that are not Rejected, for shifts starting between
+    `since` and `until` (YYYY-MM-DD, New York, inclusive), as (discord_user_id, lower-cased email, start_time_et).
+    The form records only the shift's start."""
+    try:
+        with connect() as con:
+            return con.execute(
+                "SELECT discord_user_id, lower(employee_email), start_time_et FROM form_submissions "
+                "WHERE form_type='when_i_work' AND form_subtype='emergency_shift_release' AND status != 'Rejected' "
+                "AND substr(start_time_et, 1, 10) BETWEEN ? AND ?",
+                (since, until),
+            ).fetchall()
+    except sqlite3.OperationalError as exc:
+        if "no such table" not in str(exc):
+            raise
+        return []
+
+
 def timesheet_adjustments(since, until):
     """Timesheet adjustment requests (the /workflow When I Work form) that are not Rejected and whose shift starts
     between `since` and `until` (YYYY-MM-DD, New York, inclusive), as

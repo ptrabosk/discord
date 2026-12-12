@@ -14,11 +14,11 @@ from discord.ext import tasks
 
 from bot.permissions import is_admin
 from bot.shift_releases import split_message
-from database.database import (audit, get_verified_by_email, mark_wiw_check_sent, pending_adjustments,
-                               timesheet_adjustments, wiw_check_was_sent)
+from database.database import (audit, emergency_releases, get_verified_by_email, mark_wiw_check_sent,
+                               pending_adjustments, timesheet_adjustments, wiw_check_was_sent)
 from integrations.google_sheets import field, truthy
 from scheduling.daily_check import (CATEGORIES, SUBMITTED, agent_message, category, covered, day_label, day_window,
-                                    find_issues, summary_message, to_shifts)
+                                    find_issues, released, summary_message, to_shifts)
 from scheduling.time import TZ
 
 log = logging.getLogger(__name__)
@@ -48,6 +48,13 @@ def _request_window(start, end):
     """An adjustment request's (start, end) as datetimes, or None if either cannot be read."""
     try:
         return datetime.datetime.fromisoformat(start), datetime.datetime.fromisoformat(end)
+    except (TypeError, ValueError):
+        return None
+
+
+def _parse_et(text):
+    try:
+        return datetime.datetime.fromisoformat(text)
     except (TypeError, ValueError):
         return None
 
@@ -158,6 +165,7 @@ class WiwDailyCheck:
         # A shift can start the evening before and run into the day, so look one day either side.
         one = datetime.timedelta(days=1)
         requests = timesheet_adjustments((day - one).isoformat(), (day + one).isoformat())
+        releases = emergency_releases((day - one).isoformat(), (day + one).isoformat())
         rows = []
         for wiw_id, found in issues.items():
             person = people.get(wiw_id)
@@ -167,6 +175,11 @@ class WiwDailyCheck:
             mine = [_request_window(start, end) for uid, mail, start, end in requests
                     if (discord_id and uid == discord_id) or (email and mail == email)]
             mine = [w for w in mine if w]
+            given_up = [_parse_et(start) for uid, mail, start in releases
+                        if (discord_id and uid == discord_id) or (email and mail == email)]
+            found = [i for i in found if not released(i, [s for s in given_up if s])]
+            if not found:
+                continue  # every flag was a shift the person released: nothing to report
             done = [i for i in found if covered(i, mine)]
             rows.append((wiw_id, name, discord_id, [i for i in found if i not in done], done))
         return rows

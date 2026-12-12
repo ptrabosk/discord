@@ -433,6 +433,46 @@ class RunTests(unittest.TestCase):
         self.run_check(self.make({"DRY_RUN_ALERTS": "false"}))
         self.assertEqual([uid for uid, _ in self.sent], [OWNER])
 
+    def add_release(self, start, user=AGENT_DISCORD, email="someone@example.com", status="Pending"):
+        from database.forms_repository import FormsRepository
+        FormsRepository(database.DB_PATH).init()
+        with database.connect() as con:
+            con.execute(
+                "INSERT INTO form_submissions(submission_id, interaction_id, form_type, form_subtype, discord_user_id, "
+                "discord_username, discord_display_name, employee_email, employee_name, submitted_at_utc, "
+                "submitted_at_et, start_time_et, message, status, created_at, updated_at) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (f"R{start}{user}{status}", f"RI{start}{user}{status}", "when_i_work", "emergency_shift_release", user,
+                 "u", "u", email, "n", "t", "t", start, "m", status, "t", "t"))
+
+    def missed_setup(self):
+        checker = self.make({"DRY_RUN_ALERTS": "false"})
+        checker.wiw.list_all_shifts = AsyncMock(return_value=[
+            WiwShift(1, 7, A, "Thu, 10 Dec 2026 18:00:00 -0500", "Thu, 10 Dec 2026 20:00:00 -0500")])
+        checker.wiw.list_times = AsyncMock(return_value=[])
+        return checker
+
+    def test_released_shift_is_not_flagged_as_missed(self):
+        self.add_release("2026-12-10T18:00:00-05:00")
+        self.run_check(self.missed_setup())
+        self.assertEqual(self.sent, [(OWNER, "**When I Work timesheet check for Thu Dec 10, 2026**\nNobody flagged.")])
+
+    def test_release_matched_by_email_and_slack(self):
+        self.add_release("2026-12-10T17:40:00-05:00", user=1, email="agent@example.com")
+        self.run_check(self.missed_setup())
+        self.assertNotIn("Didn't clock in", self.sent[-1][1])
+
+    def test_release_for_another_shift_or_rejected_still_flags(self):
+        self.add_release("2026-12-10T12:00:00-05:00")
+        self.add_release("2026-12-10T18:00:00-05:00", status="Rejected")
+        self.run_check(self.missed_setup())
+        self.assertIn("- __Didn't clock in__: Alex Agent", self.sent[-1][1])
+
+    def test_release_does_not_hide_other_problems(self):
+        self.add_release("2026-12-10T14:00:00-05:00")
+        self.run_check(self.make({"DRY_RUN_ALERTS": "false"}))  # 2-4pm shift, still clocked in
+        self.assertIn("- __Not clocked out__: Alex Agent", self.sent[-1][1])
+
     def test_payroll_report_covers_period_and_all_locations(self):
         checker = self.make({"DRY_RUN_ALERTS": "false"})
         checker.wiw.list_times = AsyncMock(return_value=[entry("14:00", None, user=7), entry("09:00", None, loc=FN, user=8)])

@@ -104,7 +104,7 @@ At 3:00 New York time the bot reads the day before from the When I Work API (`/2
 
 - **Not clocked out**: a time entry with no end time.
 - **Over schedule**: more than 15 minutes clocked above scheduled time.
-- **Didn't clock in**: a scheduled block with no clock-in at its location (skipped when the person has approved time off in When I Work).
+- **Didn't clock in**: a scheduled block with no clock-in at its location. Skipped when the person has approved time off in When I Work, or filed an emergency shift release (through `/workflow`, not Rejected) for a shift starting in that block (30 minutes slack before it).
 - **Wrong schedule**: no clock-in at the block's location, but more than 15 minutes clocked at another location during it. That time is not also counted as overtime or unscheduled time.
 
 Hours are compared per block, not per shift. At one location, shifts that touch or overlap are one block (2-4pm and 4-6pm is one 4-hour block). Shifts with a gap between them, and back-to-back shifts at different locations, are separate blocks. Each time entry counts toward the same-location block it overlaps most. Time clocked with no matching shift counts as 0 scheduled hours. Locations whose name contains any entry of the comma-separated `WIW_CHECKS_EXCLUDE_LOCATION` (default `Fashion Nova, Admin`) are skipped. Clocking less than scheduled is not flagged.
