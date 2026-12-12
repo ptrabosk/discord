@@ -1,7 +1,7 @@
 """Nightly When I Work timesheet check at 3:00 New York time, for the day before.
 
 Flags time entries still clocked in and blocks clocked more than 15 minutes over schedule (rules in
-scheduling/daily_check.py). Each flagged agent gets a DM and the owner gets one summary. While DRY_RUN_ALERTS
+scheduling/daily_check.py), skipping the Fashion Nova and Admin locations. Each flagged agent gets a DM and the owner gets one summary. While DRY_RUN_ALERTS
 is on (the default), every DM goes to DRY_RUN_ALERTS_USER_ID instead and no agent or owner is messaged.
 """
 import asyncio
@@ -25,6 +25,8 @@ SEND_AT = datetime.time(3, 0, tzinfo=TZ)
 # Entries that start late on the day can run past midnight; fetch far enough to see their ends.
 FETCH_PAST_MIDNIGHT = datetime.timedelta(hours=6)
 EMAIL_COLUMNS = ("Email", "Attentive Email", "Concierge Email")
+# Comma-separated; a location whose name contains any of these is not checked.
+DEFAULT_EXCLUDED = "Fashion Nova, Admin"
 
 
 def wiw_checks_enabled():
@@ -52,7 +54,8 @@ class WiwDailyCheck:
         self.owner_user_id = owner_user_id
         self.dry_run = dry_run_from_env()
         self.dry_run_user_id = _discord_id(os.getenv("DRY_RUN_ALERTS_USER_ID", ""))
-        self.exclude = os.getenv("WIW_CHECKS_EXCLUDE_LOCATION", "Fashion Nova").strip().lower()
+        raw = os.getenv("WIW_CHECKS_EXCLUDE_LOCATION", DEFAULT_EXCLUDED)
+        self.exclude = [part.strip().lower() for part in raw.split(",") if part.strip()]
         self._lock = asyncio.Lock()
 
     @property
@@ -69,7 +72,7 @@ class WiwDailyCheck:
         """(location names, people, issues per WIW user id) for one New York day."""
         lo, hi = day_window(day)
         locations = await self.wiw.list_locations()
-        excluded = {i for i, name in locations.items() if self.exclude and self.exclude in name.lower()}
+        excluded = {i for i, name in locations.items() if any(text in name.lower() for text in self.exclude)}
         people = await self.wiw.list_people()
         shifts = await self.wiw.list_all_shifts(lo, hi)
         times = await self.wiw.list_times(lo, hi + FETCH_PAST_MIDNIGHT)

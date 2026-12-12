@@ -230,6 +230,18 @@ class RunTests(unittest.TestCase):
         self.assertEqual([uid for uid, _ in self.sent], [OWNER])
         self.assertIn("failed (RuntimeError)", self.sent[0][1])
 
+    def test_fashion_nova_and_admin_excluded_by_default(self):
+        checker = self.make({"DRY_RUN_ALERTS": "false"})
+        checker.wiw.list_locations = AsyncMock(return_value={A: "White Glove", 98: "Admin", FN: "Fashion Nova"})
+        checker.wiw.list_times = AsyncMock(return_value=[entry("09:00", None, loc=98), entry("09:00", None, loc=FN)])
+        checker.wiw.list_all_shifts = AsyncMock(return_value=[])
+        _, _, issues = asyncio.run(checker.gather(DAY, NOW))
+        self.assertEqual(issues, {})
+
+    def test_exclusion_list_from_env(self):
+        checker = self.make({"WIW_CHECKS_EXCLUDE_LOCATION": "white glove"})
+        self.assertEqual(checker.exclude, ["white glove"])
+
     def test_preview_sends_nothing(self):
         text = asyncio.run(self.make({"DRY_RUN_ALERTS": "false"}).preview(DAY, now=NOW))
         self.assertEqual(self.sent, [])

@@ -105,7 +105,7 @@ At 3:00 New York time the bot reads the day before from the When I Work API (`/2
 - **Not clocked out**: a time entry with no end time.
 - **Over schedule**: more than 15 minutes clocked above scheduled time.
 
-Hours are compared per block, not per shift. At one location, shifts that touch or overlap are one block (2-4pm and 4-6pm is one 4-hour block). Shifts with a gap between them, and back-to-back shifts at different locations, are separate blocks. Each time entry counts toward the same-location block it overlaps most. Time clocked with no matching shift counts as 0 scheduled hours. Locations whose name contains `WIW_CHECKS_EXCLUDE_LOCATION` (default `Fashion Nova`) are skipped. Clocking less than scheduled is not flagged.
+Hours are compared per block, not per shift. At one location, shifts that touch or overlap are one block (2-4pm and 4-6pm is one 4-hour block). Shifts with a gap between them, and back-to-back shifts at different locations, are separate blocks. Each time entry counts toward the same-location block it overlaps most. Time clocked with no matching shift counts as 0 scheduled hours. Locations whose name contains any entry of the comma-separated `WIW_CHECKS_EXCLUDE_LOCATION` (default `Fashion Nova, Admin`) are skipped. Clocking less than scheduled is not flagged.
 
 Each flagged agent gets a DM, and `SCHEDULE_OWNER_USER_ID` gets one summary. The agent is found by matching their When I Work email against the Access sheet's `Email`, `Attentive Email` and `Concierge Email` columns (its `Discord User ID`), then the verified records. Agents with no match are listed in the summary as "no Discord link". Each DM is sent once per day: reruns skip it (table `wiw_check_sent`).
 
