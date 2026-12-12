@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import discord
 
 from bot import wiw_checks
-from bot.wiw_checks import SEND_AT, WiwDailyCheck, parse_days, previous_day
+from bot.wiw_checks import SEND_AT, WiwDailyCheck, parse_days, pay_period, payroll_message, previous_day
 from database import database
 from scheduling.daily_check import Shift, agent_message, build_blocks, find_issues, summary_message
 from scheduling.time import TZ
@@ -64,9 +64,9 @@ class RuleTests(unittest.TestCase):
         self.assertEqual(check([shift("14:00", "16:00", A), shift("16:00", "18:00", B)],
                                [entry("14:00", "16:00", A), entry("16:00", "18:10", B)]), [])
 
-    def test_staying_clocked_into_first_location_is_flagged(self):
+    def test_staying_clocked_into_first_location_is_wrong_schedule_not_overtime(self):
         issues = check([shift("14:00", "16:00", A), shift("16:00", "18:00", B)], [entry("14:00", "18:00", A)])
-        self.assertEqual([(i.kind, i.location_id, i.worked) for i in issues], [("over", A, datetime.timedelta(hours=4))])
+        self.assertEqual([(i.kind, i.location_id) for i in issues], [("wrong", B)])
 
     def test_two_entries_in_one_block_are_summed(self):
         issues = check([shift("14:00", "16:00"), shift("16:00", "18:00")],
@@ -87,9 +87,34 @@ class RuleTests(unittest.TestCase):
         issues = check([shift("14:00", "16:00")], [entry("14:00", "15:00"), entry("15:00", None)])
         self.assertEqual([i.kind for i in issues], ["open"])
 
-    def test_zero_length_entry_is_closed(self):
+    def test_zero_length_entry_is_not_a_clock_in(self):
         e = WiwTime(1, 7, A, at("14:00"), at("14:00"))
-        self.assertEqual(check([shift("14:00", "16:00")], [e]), [])
+        self.assertEqual([i.kind for i in check([shift("14:00", "16:00")], [e])], ["missed"])
+
+    def test_scheduled_without_any_clock_in_is_missed(self):
+        issues = check([shift("14:00", "16:00"), shift("18:00", "20:00")], [entry("14:00", "16:00")])
+        self.assertEqual([(i.kind, i.start) for i in issues], [("missed", at("18:00"))])
+
+    def test_clocked_into_other_location_for_whole_shift_is_wrong_not_unscheduled(self):
+        issues = check([shift("16:00", "18:00", B)], [entry("16:00", "18:00", A)])
+        self.assertEqual([(i.kind, i.location_id) for i in issues], [("wrong", B)])
+
+    def test_brief_time_elsewhere_is_still_missed(self):
+        issues = check([shift("16:00", "18:00", B)], [entry("16:00", "16:10", A)])
+        self.assertEqual([i.kind for i in issues], ["missed"])
+
+    def test_wrong_schedule_with_extra_unscheduled_time(self):
+        issues = check([shift("16:00", "18:00", B)], [entry("15:00", "18:00", A)])
+        self.assertEqual(sorted(i.kind for i in issues), ["over", "wrong"])  # the 3-4pm hour is still unscheduled
+
+    def test_approved_time_off_is_not_missed(self):
+        issues = find_issues(DAY, [shift("09:00", "17:00")], [], set(), NOW, [(7, at("00:00"), at("23:59"))])
+        self.assertEqual(issues, {})
+        other_user = find_issues(DAY, [shift("09:00", "17:00")], [], set(), NOW, [(8, at("00:00"), at("23:59"))])
+        self.assertEqual([i.kind for i in other_user[7]], ["missed"])
+
+    def test_missed_block_at_excluded_location_is_ignored(self):
+        self.assertEqual(check([shift("14:00", "16:00", FN)], []), [])
 
     def test_entry_past_midnight_counts_toward_its_day(self):
         e = WiwTime(2, 7, A, at("22:00"), at("01:00", DAY + datetime.timedelta(days=1)))
@@ -107,7 +132,7 @@ class RuleTests(unittest.TestCase):
 
     def test_other_users_entries_do_not_mix(self):
         issues = find_issues(DAY, [shift("14:00", "16:00", user=7)], [entry("14:00", "16:00", user=8)], set(), NOW)
-        self.assertEqual(list(issues), [8])  # user 8 clocked with no shift of their own
+        self.assertEqual({u: [i.kind for i in found] for u, found in issues.items()}, {7: ["missed"], 8: ["over"]})
 
 
 class MessageTests(unittest.TestCase):
@@ -124,6 +149,26 @@ class MessageTests(unittest.TestCase):
         issues = check([shift("14:00", "16:00")], [entry("10:00", "10:30"), entry("14:00", None)])
         text = agent_message(DAY, issues, today=DAY + datetime.timedelta(days=5))
         self.assertIn("- You worked without a scheduled shift and have not clocked out on Thu Dec 10, 2026.", text)
+
+    def test_missed_and_wrong_have_their_own_lines(self):
+        issues = check([shift("09:00", "10:00"), shift("16:00", "18:00", B)],
+                       [entry("16:00", "18:00", A), entry("19:00", None)])
+        text = agent_message(DAY, issues, today=DAY + datetime.timedelta(days=1))
+        self.assertEqual(text.split("\n")[1:], [
+            "- You have not clocked out yesterday. Please submit a WIW adjustment request in any server channel where "
+            "you have permission to post by running **/workflow**.",
+            "- You didn't clock in on Thu Dec 10, 2026. Please submit a WIW adjustment request in any server channel "
+            "where you have permission to post by running **/workflow** if you forgot to clock in.",
+            "- You clocked into the wrong schedule on Thu Dec 10, 2026. Please submit a WIW adjustment request in any "
+            "server channel where you have permission to post by running **/workflow**.",
+        ])
+
+    def test_summary_lists_missed_and_wrong(self):
+        rows = [("Al", "DM sent", check([shift("09:00", "10:00")], []), []),
+                ("Bo", "DM sent", check([shift("16:00", "18:00", B)], [entry("16:00", "18:00", A)]), [])]
+        text = summary_message(DAY, rows)
+        self.assertIn("- __Didn't clock in__: Al", text)
+        self.assertIn("- __Clocked into the wrong schedule__: Bo", text)
 
     def test_summary_groups_names_by_kind(self):
         rows = [("Zoe", "DM sent", self.over(), []), ("Al", "DM sent", self.over(), []),
@@ -156,10 +201,40 @@ class CoverageTests(unittest.TestCase):
         request = [(at("14:00"), at("16:00"))]
         self.assertEqual([covered(i, request) for i in issues], [True, False])
 
+    def test_missed_shift_covered_by_a_missed_clock_in_request(self):
+        from scheduling.daily_check import covered
+        issues = check([shift("09:00", "10:00")], [])
+        self.assertTrue(covered(issues[0], [(at("09:00"), at("10:00"))]))
+
     def test_open_entry_matched_through_its_shift(self):
         from scheduling.daily_check import covered
         issues = check([shift("14:00", "18:00")], [entry("13:55", None)])
         self.assertTrue(covered(issues[0], [(at("14:00"), at("18:00"))]))
+
+
+class PayrollTests(unittest.TestCase):
+    def test_pay_period_is_two_whole_weeks_before_this_monday(self):
+        d = datetime.date
+        saturday = datetime.datetime(2026, 12, 12, 10, 0, tzinfo=TZ)
+        monday = datetime.datetime(2026, 12, 14, 0, 30, tzinfo=TZ)
+        self.assertEqual(pay_period(saturday), (d(2026, 11, 23), d(2026, 12, 6)))
+        self.assertEqual(pay_period(monday), (d(2026, 11, 30), d(2026, 12, 13)))
+
+    def test_payroll_message_format(self):
+        d = datetime.date
+        text = payroll_message(d(2026, 11, 23), d(2026, 12, 6),
+                               {"missed": {"Zoe": [d(2026, 12, 2), d(2026, 11, 30)], "al": [d(2026, 12, 1)]},
+                                "open": {}, "over": {}, "unscheduled": {}, "wrong": {}},
+                               {"Bo": [d(2026, 12, 3)]})
+        self.assertEqual(text, "\n".join([
+            "**Payroll check: Mon Nov 23 – Sun Dec 6, 2026**", "",
+            "__Didn't clock in__", "- al: Tue Dec 1", "- Zoe: Mon Nov 30, Wed Dec 2", "",
+            "__Pending adjustment requests__", "- Bo: Thu Dec 3",
+        ]))
+
+    def test_nothing_to_fix(self):
+        d = datetime.date
+        self.assertIn("Nothing to fix.", payroll_message(d(2026, 11, 23), d(2026, 12, 6), {}, {}))
 
 
 class ScheduleTests(unittest.TestCase):
@@ -207,6 +282,7 @@ class RunTests(unittest.TestCase):
         wiw.list_all_shifts = AsyncMock(return_value=[
             WiwShift(1, 7, A, "Thu, 10 Dec 2026 14:00:00 -0500", "Thu, 10 Dec 2026 16:00:00 -0500")])
         wiw.list_times = AsyncMock(return_value=[entry("14:00", None, user=7), entry("09:00", "10:00", user=8)])
+        wiw.list_time_off = AsyncMock(return_value=[])
         bot = MagicMock()
         bot.sheet.all_records.return_value = [
             {"Email": "personal@example.com", "Attentive Email": "agent@example.com", "Discord User ID": f"'{AGENT_DISCORD}"}]
@@ -356,6 +432,20 @@ class RunTests(unittest.TestCase):
         self.add_adjustment(start="2026-12-10T16:20:00-05:00", end="2026-12-10T17:00:00-05:00")
         self.run_check(self.make({"DRY_RUN_ALERTS": "false"}))
         self.assertEqual([uid for uid, _ in self.sent], [OWNER])
+
+    def test_payroll_report_covers_period_and_all_locations(self):
+        checker = self.make({"DRY_RUN_ALERTS": "false"})
+        checker.wiw.list_times = AsyncMock(return_value=[entry("14:00", None, user=7), entry("09:00", None, loc=FN, user=8)])
+        self.add_adjustment(start="2026-12-01T09:00:00-05:00", end="2026-12-01T10:00:00-05:00", user=1,
+                            email="nolink@example.com")
+        with database.connect() as con:
+            con.execute("UPDATE form_submissions SET employee_name='Nora Nolink'")
+        text = asyncio.run(checker.payroll_report(now=datetime.datetime(2026, 12, 14, 9, 0, tzinfo=TZ)))
+        self.assertTrue(text.startswith("**Payroll check: Mon Nov 30 – Sun Dec 13, 2026**"))
+        self.assertIn("__Not clocked out__\n- Alex Agent: Thu Dec 10\n- Nora Nolink: Thu Dec 10", text)  # Fashion Nova too
+        self.assertIn("__Pending adjustment requests__\n- Nora Nolink: Tue Dec 1", text)
+        self.assertEqual(self.sent, [])
+        self.assertEqual(checker.wiw.list_times.await_count, 1)  # one fetch for the whole period
 
     def test_preview_sends_nothing(self):
         text = asyncio.run(self.make({"DRY_RUN_ALERTS": "false"}).preview(DAY, now=NOW))

@@ -14,11 +14,11 @@ from discord.ext import tasks
 
 from bot.permissions import is_admin
 from bot.shift_releases import split_message
-from database.database import (audit, get_verified_by_email, mark_wiw_check_sent, timesheet_adjustments,
-                               wiw_check_was_sent)
+from database.database import (audit, get_verified_by_email, mark_wiw_check_sent, pending_adjustments,
+                               timesheet_adjustments, wiw_check_was_sent)
 from integrations.google_sheets import field, truthy
-from scheduling.daily_check import (SUBMITTED, agent_message, covered, day_label, day_window, find_issues,
-                                    summary_message, to_shifts)
+from scheduling.daily_check import (CATEGORIES, SUBMITTED, agent_message, category, covered, day_label, day_window,
+                                    find_issues, summary_message, to_shifts)
 from scheduling.time import TZ
 
 log = logging.getLogger(__name__)
@@ -92,15 +92,26 @@ class WiwDailyCheck:
             audit(None, None, "WIW_CHECK_FAILED", f"Summary post to channel {self.summary_channel_id} failed")
             return False
 
+    async def fetch(self, first_day, last_day):
+        """Everything When I Work holds for these New York days, in one round of calls."""
+        lo, hi = day_window(first_day)[0], day_window(last_day)[1]
+        return {
+            "locations": await self.wiw.list_locations(),
+            "people": await self.wiw.list_people(),
+            "shifts": to_shifts(await self.wiw.list_all_shifts(lo, hi)),
+            "times": await self.wiw.list_times(lo, hi + FETCH_PAST_MIDNIGHT),
+            "time_off": await self.wiw.list_time_off(lo, hi),
+        }
+
+    def excluded_ids(self, locations):
+        return {i for i, name in locations.items() if any(text in name.lower() for text in self.exclude)}
+
     async def gather(self, day, now):
         """(location names, people, issues per WIW user id) for one New York day."""
-        lo, hi = day_window(day)
-        locations = await self.wiw.list_locations()
-        excluded = {i for i, name in locations.items() if any(text in name.lower() for text in self.exclude)}
-        people = await self.wiw.list_people()
-        shifts = await self.wiw.list_all_shifts(lo, hi)
-        times = await self.wiw.list_times(lo, hi + FETCH_PAST_MIDNIGHT)
-        return locations, people, find_issues(day, to_shifts(shifts), times, excluded, now)
+        data = await self.fetch(day, day)
+        issues = find_issues(day, data["shifts"], data["times"], self.excluded_ids(data["locations"]), now,
+                             data["time_off"])
+        return data["locations"], data["people"], issues
 
     def discord_ids(self):
         """Lower-cased email -> Discord user id, from every email column of the Access sheet."""
@@ -134,9 +145,16 @@ class WiwDailyCheck:
             log.warning("WIW check: could not DM user %s", user_id)
             return False
 
-    async def _rows(self, day, now):
-        _, people, issues = await self.gather(day, now)
-        ids = await asyncio.to_thread(self.discord_ids) if issues else {}
+    async def _rows(self, day, now, data=None, excluded=None, ids=None):
+        """(wiw id, name, Discord id, issues still open, issues a request covers) per flagged person. `data`,
+        `excluded` and `ids` can be passed in to check many days from one fetch."""
+        if data is None:
+            _, people, issues = await self.gather(day, now)
+        else:
+            people = data["people"]
+            issues = find_issues(day, data["shifts"], data["times"], excluded, now, data["time_off"])
+        if ids is None:
+            ids = await asyncio.to_thread(self.discord_ids) if issues else {}
         # A shift can start the evening before and run into the day, so look one day either side.
         one = datetime.timedelta(days=1)
         requests = timesheet_adjustments((day - one).isoformat(), (day + one).isoformat())
@@ -152,6 +170,25 @@ class WiwDailyCheck:
             done = [i for i in found if covered(i, mine)]
             rows.append((wiw_id, name, discord_id, [i for i in found if i not in done], done))
         return rows
+
+    async def payroll_report(self, now=None):
+        """Everything the nightly reminders would still flag over the pay period, every location included, plus
+        pending adjustment requests. Pay period: the two whole weeks (Monday-Sunday) before this week's Monday."""
+        now = now or datetime.datetime.now(TZ)
+        first, last = pay_period(now)
+        data = await self.fetch(first, last)
+        ids = await asyncio.to_thread(self.discord_ids)
+        flagged = {key: {} for key, _, _ in CATEGORIES}  # category -> name -> dates
+        day = first
+        while day <= last:
+            for _, name, _, remaining, _ in await self._rows(day, now, data, set(), ids):
+                for issue in remaining:
+                    flagged[category(issue)].setdefault(name, []).append(day)
+            day += datetime.timedelta(days=1)
+        pending = {}
+        for name, start in pending_adjustments(first.isoformat(), last.isoformat()):
+            pending.setdefault(name or "Unknown", []).append(datetime.date.fromisoformat(start[:10]))
+        return payroll_message(first, last, flagged, pending)
 
     async def preview(self, day, now=None):
         """The summary that a run would send, without sending or recording anything."""
@@ -229,6 +266,34 @@ class WiwDailyCheck:
 MAX_DAYS = 31
 
 
+def pay_period(now):
+    """The two whole weeks, Monday to Sunday, before the Monday of `now`'s week (New York)."""
+    today = now.astimezone(TZ).date()
+    monday = today - datetime.timedelta(days=today.weekday())
+    return monday - datetime.timedelta(days=14), monday - datetime.timedelta(days=1)
+
+
+def _short(day):
+    return f"{day.strftime('%a %b')} {day.day}"
+
+
+def payroll_message(first, last, flagged, pending):
+    """flagged: category -> person name -> dates; pending: person name -> dates."""
+    lines = [f"**Payroll check: {_short(first)} – {_short(last)}, {last.year}**"]
+    sections = [(heading, flagged.get(key, {})) for key, heading, _ in CATEGORIES]
+    sections.append(("Pending adjustment requests", pending))
+    for heading, people in sections:
+        if not people:
+            continue
+        lines.append(f"\n__{heading}__")
+        for name in sorted(people, key=str.lower):
+            days = sorted(set(people[name]))
+            lines.append(f"- {name}: {', '.join(_short(d) for d in days)}")
+    if len(lines) == 1:
+        lines.append("Nothing to fix.")
+    return "\n".join(lines)
+
+
 def parse_days(text, now):
     """Past New York dates, oldest first, from "YYYY-MM-DD", a comma list, or a range "YYYY-MM-DD..YYYY-MM-DD"
     (default yesterday); or an error message."""
@@ -291,3 +356,20 @@ def register_wiw_checks(bot, checker):
                 text = f"Preview for {d} failed: {type(exc).__name__}"
             for part in split_message(text):
                 await interaction.followup.send(part, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+
+    @bot.tree.command(name="paycheck", description="Post the payroll check for the last two whole weeks")
+    async def paycheck(interaction: discord.Interaction):
+        if not is_admin(interaction):
+            await interaction.response.send_message("Not authorized.", ephemeral=True)
+            return
+        await interaction.response.defer(thinking=True)
+        try:
+            text = await checker.payroll_report()
+        except Exception as exc:
+            log.exception("Payroll check failed")
+            audit(interaction.user.id, None, "WIW_PAYCHECK_FAILED", f"{type(exc).__name__}: {exc}"[:300])
+            await interaction.followup.send(f"Payroll check failed: {type(exc).__name__}. Details are in the bot log.")
+            return
+        audit(interaction.user.id, None, "WIW_PAYCHECK_POSTED", f"Channel={interaction.channel_id}")
+        for part in split_message(text):
+            await interaction.followup.send(part, allowed_mentions=discord.AllowedMentions.none())

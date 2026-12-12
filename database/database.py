@@ -143,6 +143,23 @@ def mark_wiw_check_sent(day, recipient):
     with connect() as con:
         con.execute("INSERT OR IGNORE INTO wiw_check_sent(day,recipient,sent_at) VALUES(?,?,?)", (day, recipient, now()))
 
+def pending_adjustments(since, until):
+    """Pending timesheet adjustment requests whose shift starts between `since` and `until` (YYYY-MM-DD, New York,
+    inclusive), as (employee name, start_time_et), oldest first."""
+    try:
+        with connect() as con:
+            return con.execute(
+                "SELECT employee_name, start_time_et FROM form_submissions "
+                "WHERE form_type='when_i_work' AND form_subtype='timesheet_adjustment' AND status = 'Pending' "
+                "AND substr(start_time_et, 1, 10) BETWEEN ? AND ? ORDER BY start_time_et",
+                (since, until),
+            ).fetchall()
+    except sqlite3.OperationalError as exc:
+        if "no such table" not in str(exc):
+            raise
+        return []
+
+
 def timesheet_adjustments(since, until):
     """Timesheet adjustment requests (the /workflow When I Work form) that are not Rejected and whose shift starts
     between `since` and `until` (YYYY-MM-DD, New York, inclusive), as

@@ -162,6 +162,17 @@ class WiwClient:
                                  start, _parse(raw.get("end_time"))))
         return times
 
+    async def list_time_off(self, lo: datetime, hi: datetime) -> list[tuple[int, datetime, datetime]]:
+        """Approved time off overlapping the window, as (user id, start, end). Requests in any other status (pending,
+        canceled, declined, expired) are left out; status 2 is "accepted" in the When I Work API."""
+        data = await self._request("GET", "/2/requests", params={"start": lo.isoformat(), "end": hi.isoformat()})
+        out = []
+        for raw in data.get("requests") or []:
+            start, end = _parse(raw.get("start_time")), _parse(raw.get("end_time"))
+            if raw.get("status") == 2 and raw.get("user_id") and start and end:
+                out.append((int(raw["user_id"]), start, end))
+        return out
+
     async def list_shifts(self, user_id: int, location_id: int, start: date, end: date) -> list[WiwShift]:
         """The user's shifts on one schedule (location), starting from `start` through the end of `end` (New York)."""
         lo = datetime.combine(start, time(), tzinfo=TZ)

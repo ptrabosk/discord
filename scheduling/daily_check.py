@@ -7,6 +7,9 @@ For one New York day:
 - "Not clocked out": an entry with no end time.
 - "Over schedule": a block's clocked time is more than 15 minutes above its scheduled time.
   Unscheduled time counts as 0 scheduled minutes. A block with an open entry is reported as open only.
+- A block with no entry at its own location is "wrong schedule" when more than 15 minutes were clocked at another
+  location during it, else "didn't clock in". Time credited to a wrong-schedule block is not also counted as
+  overtime or unscheduled time at the location it was clocked into.
 """
 from collections import defaultdict
 from dataclasses import dataclass, field
@@ -37,7 +40,7 @@ class Block:
 
 @dataclass(frozen=True)
 class Issue:
-    kind: str  # "open" or "over"
+    kind: str  # "open", "over", "missed" (didn't clock in) or "wrong" (clocked into another schedule)
     location_id: int
     start: datetime  # the block's start, or the open entry's clock-in
     end: datetime | None = None  # the block's end; None for unscheduled time and open entries
@@ -102,23 +105,29 @@ def assign_entries(blocks: list[Block], entries: list[WiwTime], now: datetime) -
     return unscheduled
 
 
-def _worked(entries: list[WiwTime]) -> timedelta:
-    return sum((e.end - e.start for e in entries if e.end and e.end > e.start), timedelta(0))
+def _credited(entry: WiwTime, wrong_blocks: list[Block]) -> timedelta:
+    """A closed entry's length, less the time that already counts toward another location's wrong-schedule block."""
+    if not entry.end or entry.end <= entry.start:
+        return timedelta(0)
+    taken = sum((max(_overlap(entry, b, entry.end), timedelta(0)) for b in wrong_blocks
+                 if b.location_id != entry.location_id), timedelta(0))
+    return max(entry.end - entry.start - taken, timedelta(0))
 
 
-def _check(location_id, start, end, scheduled, entries, scheduled_block, window) -> list[Issue]:
+def _check(location_id, start, end, scheduled, entries, scheduled_block, window, wrong_blocks) -> list[Issue]:
     open_entries = [e for e in entries if e.end is None]
     if open_entries:
         return [Issue("open", e.location_id, e.start, window=window) for e in open_entries]
-    worked = _worked(entries)
+    worked = sum((_credited(e, wrong_blocks) for e in entries), timedelta(0))
     if worked - scheduled > GRACE:
         return [Issue("over", location_id, start, end, scheduled, worked, scheduled_block, window)]
     return []
 
 
 def find_issues(day: date, shifts: list[Shift], times: list[WiwTime], excluded_location_ids: set[int],
-                now: datetime) -> dict[int, list[Issue]]:
-    """Problems per When I Work user id for `day` (New York); people without problems are left out."""
+                now: datetime, time_off: list[tuple[int, datetime, datetime]] = ()) -> dict[int, list[Issue]]:
+    """Problems per When I Work user id for `day` (New York); people without problems are left out.
+    A block that overlaps the person's approved time off (`time_off`: user id, start, end) is never "didn't clock in"."""
     lo, hi = day_window(day)
     shifts_by_user, times_by_user = defaultdict(list), defaultdict(list)
     for s in shifts:
@@ -129,31 +138,53 @@ def find_issues(day: date, shifts: list[Shift], times: list[WiwTime], excluded_l
             times_by_user[t.user_id].append(t)
 
     issues: dict[int, list[Issue]] = {}
-    for user_id, entries in times_by_user.items():
+    for user_id in set(times_by_user) | set(shifts_by_user):
+        entries = times_by_user.get(user_id, [])
         blocks = build_blocks(shifts_by_user.get(user_id, []))
         unscheduled = assign_entries(blocks, entries, now)
-        found = []
+        found, wrong_blocks = [], []
         for b in blocks:
             if b.entries:
-                found += _check(b.location_id, b.start, b.end, b.end - b.start, b.entries, True, (b.start, b.end))
+                continue
+            elsewhere = sum((max(_overlap(e, b, now), timedelta(0)) for e in entries
+                             if e.location_id != b.location_id), timedelta(0))
+            kind = "wrong" if elsewhere > GRACE else "missed"
+            if kind == "missed" and any(u == user_id and a < b.end and b.start < z for u, a, z in time_off):
+                continue
+            if kind == "wrong":
+                wrong_blocks.append(b)
+            found.append(Issue(kind, b.location_id, b.start, b.end, b.end - b.start, elsewhere, True, (b.start, b.end)))
+        for b in blocks:
+            if b.entries:
+                found += _check(b.location_id, b.start, b.end, b.end - b.start, b.entries, True, (b.start, b.end),
+                                wrong_blocks)
         by_location = defaultdict(list)
         for e in unscheduled:
             by_location[e.location_id].append(e)
         for location_id, items in by_location.items():
             first = min(e.start for e in items)
             last = max(e.end or e.start for e in items)
-            found += _check(location_id, first, None, timedelta(0), items, False, (first, last))
+            found += _check(location_id, first, None, timedelta(0), items, False, (first, last), wrong_blocks)
         if found:
             issues[user_id] = sorted(found, key=lambda i: i.start)
     return issues
 
 
-# (category, summary heading, agent phrase), in display order.
+# (category, summary heading, agent phrase), in display order. The agent phrases of the first three share one line;
+# the last two have lines of their own (OWN_LINES).
 CATEGORIES = (
     ("unscheduled", "Clocked in without a scheduled shift", "worked without a scheduled shift"),
     ("open", "Not clocked out", "have not clocked out"),
     ("over", "Worked more than scheduled", "worked more than scheduled"),
+    ("missed", "Didn't clock in", None),
+    ("wrong", "Clocked into the wrong schedule", None),
 )
+REQUEST = ("Please submit a WIW adjustment request in any server channel where you have permission to post by running "
+           "**/workflow**")
+OWN_LINES = {
+    "missed": "You didn't clock in on {date}. " + REQUEST + " if you forgot to clock in.",
+    "wrong": "You clocked into the wrong schedule on {date}. " + REQUEST + ".",
+}
 SUBMITTED = "adjustment submitted"
 # Agents type the shift times on the adjustment form, so allow this much either side when matching.
 MATCH_SLACK = timedelta(minutes=30)
@@ -167,8 +198,8 @@ DELIVERED = {"DM sent", "would DM", "DM already sent", SUBMITTED}
 
 
 def category(issue: Issue) -> str:
-    if issue.kind == "open":
-        return "open"
+    if issue.kind in ("open", "missed", "wrong"):
+        return issue.kind
     return "over" if issue.scheduled_block else "unscheduled"
 
 
@@ -181,12 +212,17 @@ def _title(day: date) -> str:
 
 
 def agent_message(day: date, issues: list[Issue], today: date | None = None) -> str:
-    """One line naming every kind of problem the agent had; "yesterday" when it was, else the date."""
+    """The agent's DM: one line for clock-out and hours problems ("yesterday" when it was, else the date), and one
+    line each for a missed clock-in and a wrong schedule."""
     found = {category(i) for i in issues}
-    phrases = [phrase for key, _, phrase in CATEGORIES if key in found]
-    when = "yesterday" if today and day == today - timedelta(days=1) else f"on {day_label(day)}"
-    return (f"{_title(day)}\n- You {' and '.join(phrases)} {when}. Please submit a WIW adjustment request in any "
-            "server channel where you have permission to post by running **/workflow**.")
+    lines = [_title(day)]
+    phrases = [phrase for key, _, phrase in CATEGORIES if phrase and key in found]
+    if phrases:
+        when = "yesterday" if today and day == today - timedelta(days=1) else f"on {day_label(day)}"
+        lines.append(f"- You {' and '.join(phrases)} {when}. {REQUEST}.")
+    lines += [f"- {OWN_LINES[key].format(date=day_label(day))}" for key, _, _ in CATEGORIES
+              if key in OWN_LINES and key in found]
+    return "\n".join(lines)
 
 
 def summary_message(day: date, rows: list[tuple[str, str, list[Issue], list[Issue]]]) -> str:

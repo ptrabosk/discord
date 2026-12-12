@@ -104,12 +104,16 @@ At 3:00 New York time the bot reads the day before from the When I Work API (`/2
 
 - **Not clocked out**: a time entry with no end time.
 - **Over schedule**: more than 15 minutes clocked above scheduled time.
+- **Didn't clock in**: a scheduled block with no clock-in at its location (skipped when the person has approved time off in When I Work).
+- **Wrong schedule**: no clock-in at the block's location, but more than 15 minutes clocked at another location during it. That time is not also counted as overtime or unscheduled time.
 
 Hours are compared per block, not per shift. At one location, shifts that touch or overlap are one block (2-4pm and 4-6pm is one 4-hour block). Shifts with a gap between them, and back-to-back shifts at different locations, are separate blocks. Each time entry counts toward the same-location block it overlaps most. Time clocked with no matching shift counts as 0 scheduled hours. Locations whose name contains any entry of the comma-separated `WIW_CHECKS_EXCLUDE_LOCATION` (default `Fashion Nova, Admin`) are skipped. Clocking less than scheduled is not flagged.
 
 Each flagged agent gets a DM, except for shifts they already sent a timesheet adjustment request for (through `/workflow`, not Rejected). A request covers a flagged shift when its times overlap that shift, give or take 30 minutes; covered shifts are listed in the summary under "Adjustment already submitted", and an agent whose every flagged shift is covered gets no DM. One summary is posted to the channel `WIW_CHECKS_SUMMARY_CHANNEL_ID` (if it is blank, the summary is DMed to `SCHEDULE_OWNER_USER_ID`). A dry run never posts to the channel. The agent is found by matching their When I Work email against the Access sheet's `Email`, `Attentive Email` and `Concierge Email` columns (its `Discord User ID`), then the verified records. Agents with no match are listed in the summary as "no Discord link". Each DM is sent once per day: reruns skip it (table `wiw_check_sent`).
 
 Settings: `WIW_CHECKS_ENABLED=true` turns the check on. It also needs the weekly-schedule settings. **`DRY_RUN_ALERTS` is on unless set to `false`**: while it is on, every agent DM and the summary go only to `DRY_RUN_ALERTS_USER_ID`, prefixed `[DRY RUN]`. Restart after changing any of these.
+
+Admins can run `/paycheck` to post, in the channel where it is run, a payroll check of the two whole weeks (Monday to Sunday) before the current week's Monday: everything the reminders would still flag on each day, at every location (Fashion Nova and Admin included), plus timesheet adjustment requests still Pending.
 
 Admins can run `/wiw_check` to see a private preview, or `/wiw_check send:true` to run it now, for example after the bot was down at 3:00. `day` defaults to yesterday and takes one date (`2026-12-07`), a comma list (`2026-12-07,2026-12-09`), or a range (`2026-12-07..2026-12-11`), up to 31 days. Only days that have ended can be checked. A day already sent is not sent again.
 
@@ -298,6 +302,7 @@ Members with `Ops Bot Admin` or Discord Administrator can use:
 - `/access_status @member`
 - `/access_sync @member`
 - `/wiw_check [day] [send]` (when the nightly When I Work check is enabled).
+- `/paycheck` (same condition): posts the payroll check for the last two whole weeks.
 - `/reachout_status reachout_id`, `/reachout_poll`, `/reachout_sync`, `/reachout_retry_failed` (when reachouts are enabled).
   `/reachout_poll` is the only command that releases ticked rows and sends. `/reachout_sync` rewrites the Sheets tabs from the database and sends nothing. The bot never polls Sheets on its own.
 
