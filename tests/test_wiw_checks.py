@@ -151,6 +151,7 @@ class RunTests(unittest.TestCase):
         self.addCleanup(p.stop)
         database.init_db()
         self.sent = []
+        self.posted = []
 
     def make(self, env, dm_fails=()):
         wiw = MagicMock()
@@ -176,7 +177,14 @@ class RunTests(unittest.TestCase):
             u.send = send
             return u
         bot.get_user.side_effect = user
-        clean = {k: v for k, v in os.environ.items() if k not in ("DRY_RUN_ALERTS", "DRY_RUN_ALERTS_USER_ID")}
+        channel = MagicMock()
+
+        async def post(text, **kwargs):
+            self.posted.append(text)
+        channel.send = post
+        bot.get_channel.return_value = channel
+        clean = {k: v for k, v in os.environ.items()
+                 if k not in ("DRY_RUN_ALERTS", "DRY_RUN_ALERTS_USER_ID", "WIW_CHECKS_SUMMARY_CHANNEL_ID")}
         with patch.dict(os.environ, {**clean, **env}, clear=True):
             return WiwDailyCheck(bot, wiw, OWNER)
 
@@ -241,6 +249,24 @@ class RunTests(unittest.TestCase):
     def test_exclusion_list_from_env(self):
         checker = self.make({"WIW_CHECKS_EXCLUDE_LOCATION": "white glove"})
         self.assertEqual(checker.exclude, ["white glove"])
+
+    def test_live_summary_posts_to_channel_not_owner(self):
+        self.run_check(self.make({"DRY_RUN_ALERTS": "false", "WIW_CHECKS_SUMMARY_CHANNEL_ID": "900"}))
+        self.assertEqual([uid for uid, _ in self.sent], [AGENT_DISCORD])
+        self.assertEqual(len(self.posted), 1)
+        self.assertIn("**Alex Agent** (DM sent)", self.posted[0])
+
+    def test_dry_run_never_posts_to_channel(self):
+        self.run_check(self.make({"DRY_RUN_ALERTS_USER_ID": str(DRY_USER), "WIW_CHECKS_SUMMARY_CHANNEL_ID": "900"}))
+        self.assertEqual(self.posted, [])
+        self.assertEqual({uid for uid, _ in self.sent}, {DRY_USER})
+
+    def test_live_failure_posted_to_channel(self):
+        checker = self.make({"DRY_RUN_ALERTS": "false", "WIW_CHECKS_SUMMARY_CHANNEL_ID": "900"})
+        checker.wiw.list_locations = AsyncMock(side_effect=RuntimeError("down"))
+        self.run_check(checker)
+        self.assertEqual(self.sent, [])
+        self.assertIn("failed (RuntimeError)", self.posted[0])
 
     def test_preview_sends_nothing(self):
         text = asyncio.run(self.make({"DRY_RUN_ALERTS": "false"}).preview(DAY, now=NOW))

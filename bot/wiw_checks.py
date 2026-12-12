@@ -1,7 +1,7 @@
 """Nightly When I Work timesheet check at 3:00 New York time, for the day before.
 
 Flags time entries still clocked in and blocks clocked more than 15 minutes over schedule (rules in
-scheduling/daily_check.py), skipping the Fashion Nova and Admin locations. Each flagged agent gets a DM and the owner gets one summary. While DRY_RUN_ALERTS
+scheduling/daily_check.py), skipping the Fashion Nova and Admin locations. Each flagged agent gets a DM and one summary is posted to WIW_CHECKS_SUMMARY_CHANNEL_ID (the owner is DMed if it is unset). While DRY_RUN_ALERTS
 is on (the default), every DM goes to DRY_RUN_ALERTS_USER_ID instead and no agent or owner is messaged.
 """
 import asyncio
@@ -54,19 +54,33 @@ class WiwDailyCheck:
         self.owner_user_id = owner_user_id
         self.dry_run = dry_run_from_env()
         self.dry_run_user_id = _discord_id(os.getenv("DRY_RUN_ALERTS_USER_ID", ""))
+        self.summary_channel_id = _discord_id(os.getenv("WIW_CHECKS_SUMMARY_CHANNEL_ID", ""))
         raw = os.getenv("WIW_CHECKS_EXCLUDE_LOCATION", DEFAULT_EXCLUDED)
         self.exclude = [part.strip().lower() for part in raw.split(",") if part.strip()]
         self._lock = asyncio.Lock()
-
-    @property
-    def summary_recipient(self):
-        return self.dry_run_user_id if self.dry_run else self.owner_user_id
 
     def mode_line(self):
         if self.dry_run:
             return f"Dry run: every DM goes to <@{self.dry_run_user_id}>." if self.dry_run_user_id else \
                 "Dry run, but DRY_RUN_ALERTS_USER_ID is not set: nothing will be sent."
-        return f"Live: flagged agents are DMed and the summary goes to <@{self.owner_user_id}>."
+        where = f"<#{self.summary_channel_id}>" if self.summary_channel_id else f"<@{self.owner_user_id}>"
+        return f"Live: flagged agents are DMed and the summary goes to {where}."
+
+    async def _send_summary(self, text):
+        """Dry run: DM the dry-run user. Live: post to the summary channel, else DM the owner."""
+        if self.dry_run:
+            return await self._dm(self.dry_run_user_id, text)
+        if not self.summary_channel_id:
+            return await self._dm(self.owner_user_id, text)
+        try:
+            channel = self.bot.get_channel(self.summary_channel_id) or await self.bot.fetch_channel(self.summary_channel_id)
+            for part in split_message(text):
+                await channel.send(part, allowed_mentions=discord.AllowedMentions.none())
+            return True
+        except (discord.Forbidden, discord.NotFound, discord.HTTPException):
+            log.error("WIW check: could not post the summary to channel %s", self.summary_channel_id)
+            audit(None, None, "WIW_CHECK_FAILED", f"Summary post to channel {self.summary_channel_id} failed")
+            return False
 
     async def gather(self, day, now):
         """(location names, people, issues per WIW user id) for one New York day."""
@@ -139,9 +153,8 @@ class WiwDailyCheck:
             except Exception as exc:
                 log.exception("WIW check for %s failed", d)
                 audit(None, None, "WIW_CHECK_FAILED", f"Day={d}; by={by}; {type(exc).__name__}: {exc}"[:300])
-                await self._dm(self.summary_recipient,
-                               f"When I Work timesheet check for {day_label(day)} failed ({type(exc).__name__}). "
-                               "Details are in the bot log.")
+                await self._send_summary(f"When I Work timesheet check for {day_label(day)} failed "
+                                         f"({type(exc).__name__}). Details are in the bot log.")
                 return f"Failed: {type(exc).__name__}. Details are in the bot log."
 
             prefix = "dry:" if self.dry_run else ""
@@ -169,7 +182,7 @@ class WiwDailyCheck:
             if self.dry_run:
                 summary = f"[DRY RUN]\n{summary}"
             summary_key = f"{prefix}summary"
-            if not wiw_check_was_sent(d, summary_key) and await self._dm(self.summary_recipient, summary):
+            if not wiw_check_was_sent(d, summary_key) and await self._send_summary(summary):
                 mark_wiw_check_sent(d, summary_key)
             audit(None, None, "WIW_CHECK_RAN",
                   f"Day={d}; by={by}; flagged={len(rows)}; sent={sent}; failed={failed}; dry_run={self.dry_run}")
