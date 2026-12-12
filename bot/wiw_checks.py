@@ -125,20 +125,20 @@ class WiwDailyCheck:
             return False
 
     async def _rows(self, day, now):
-        locations, people, issues = await self.gather(day, now)
+        _, people, issues = await self.gather(day, now)
         ids = await asyncio.to_thread(self.discord_ids) if issues else {}
         rows = []
         for wiw_id, found in issues.items():
             person = people.get(wiw_id)
             name = (person.name or person.email) if person else f"When I Work user {wiw_id}"
             rows.append((wiw_id, name, self.lookup(ids, person.email if person else ""), found))
-        return locations, rows
+        return rows
 
     async def preview(self, day, now=None):
         """The summary that a run would send, without sending or recording anything."""
-        locations, rows = await self._rows(day, now or datetime.datetime.now(TZ))
+        rows = await self._rows(day, now or datetime.datetime.now(TZ))
         shown = [(name, "would DM" if discord_id else "no Discord link", found) for _, name, discord_id, found in rows]
-        return summary_message(day, shown, locations)
+        return summary_message(day, shown)
 
     async def run(self, day, by="schedule", now=None):
         """Check `day`, send the DMs and the summary once each, and return a one-line result."""
@@ -149,7 +149,7 @@ class WiwDailyCheck:
                 return "Not run: DRY_RUN_ALERTS is on but DRY_RUN_ALERTS_USER_ID is not set."
             d = day.isoformat()
             try:
-                locations, rows = await self._rows(day, now or datetime.datetime.now(TZ))
+                rows = await self._rows(day, now or datetime.datetime.now(TZ))
             except Exception as exc:
                 log.exception("WIW check for %s failed", d)
                 audit(None, None, "WIW_CHECK_FAILED", f"Day={d}; by={by}; {type(exc).__name__}: {exc}"[:300])
@@ -166,7 +166,7 @@ class WiwDailyCheck:
                 elif wiw_check_was_sent(d, key):
                     status = "DM already sent"
                 else:
-                    text = agent_message(day, found, locations)
+                    text = agent_message(day, found, datetime.datetime.now(TZ).date())
                     target = discord_id
                     if self.dry_run:
                         text, target = f"[DRY RUN] would DM {name}\n{text}", self.dry_run_user_id
@@ -174,11 +174,11 @@ class WiwDailyCheck:
                         mark_wiw_check_sent(d, key)
                         status, sent = ("would DM" if self.dry_run else "DM sent"), sent + 1
                     else:
-                        status, failed = "DM failed: DMs closed or user not found", failed + 1
+                        status, failed = "DM failed", failed + 1
                         audit(discord_id, None, "WIW_CHECK_DM_FAILED", f"Day={d}; dry_run={self.dry_run}")
                 summary_rows.append((name, status, found))
 
-            summary = summary_message(day, summary_rows, locations)
+            summary = summary_message(day, summary_rows)
             if self.dry_run:
                 summary = f"[DRY RUN]\n{summary}"
             summary_key = f"{prefix}summary"

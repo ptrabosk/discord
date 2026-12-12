@@ -143,43 +143,48 @@ def find_issues(day: date, shifts: list[Shift], times: list[WiwTime], excluded_l
     return issues
 
 
-def _clock(dt: datetime) -> str:
-    return dt.astimezone(TZ).strftime("%I:%M %p").lstrip("0")
+# (category, summary heading, agent phrase), in display order.
+CATEGORIES = (
+    ("unscheduled", "Clocked in without a scheduled shift", "worked without a scheduled shift"),
+    ("open", "Not clocked out", "have not clocked out"),
+    ("over", "Worked more than scheduled", "worked more than scheduled"),
+)
+DELIVERED = {"DM sent", "would DM", "DM already sent"}
 
 
-def _duration(td: timedelta) -> str:
-    minutes = int(td.total_seconds() // 60)
-    return f"{minutes // 60}h {minutes % 60:02d}m"
-
-
-def describe(issue: Issue, locations: dict[int, str]) -> str:
-    where = locations.get(issue.location_id) or f"location {issue.location_id}"
+def category(issue: Issue) -> str:
     if issue.kind == "open":
-        return f"Not clocked out: {where}, clocked in at {_clock(issue.start)}."
-    over = _duration(issue.worked - issue.scheduled)
-    if not issue.scheduled_block:
-        return f"Clocked without a scheduled shift: {where}, {_duration(issue.worked)} clocked (+{over})."
-    return (f"Over schedule: {where} {_clock(issue.start)}–{_clock(issue.end)}: scheduled {_duration(issue.scheduled)}, "
-            f"clocked {_duration(issue.worked)} (+{over}).")
+        return "open"
+    return "over" if issue.scheduled_block else "unscheduled"
 
 
 def day_label(day: date) -> str:
     return f"{day.strftime('%a %b')} {day.day}, {day.year}"
 
 
-def agent_message(day: date, issues: list[Issue], locations: dict[int, str]) -> str:
-    lines = [f"**When I Work timesheet check for {day_label(day)}**"]
-    lines += [f"• {describe(i, locations)}" for i in issues]
-    lines.append("Please check your timesheet in When I Work and ask your team lead if anything needs correcting.")
-    return "\n".join(lines)
+def _title(day: date) -> str:
+    return f"**When I Work timesheet check for {day_label(day)}**"
 
 
-def summary_message(day: date, rows: list[tuple[str, str, list[Issue]]], locations: dict[int, str]) -> str:
-    """rows: (person name, delivery status, issues)."""
+def agent_message(day: date, issues: list[Issue], today: date | None = None) -> str:
+    """One line naming every kind of problem the agent had; "yesterday" when it was, else the date."""
+    found = {category(i) for i in issues}
+    phrases = [phrase for key, _, phrase in CATEGORIES if key in found]
+    when = "yesterday" if today and day == today - timedelta(days=1) else f"on {day_label(day)}"
+    return (f"{_title(day)}\n- You {' and '.join(phrases)} {when}. Please submit a WIW adjustment request in any "
+            "server channel where you have permission to post by running **/workflow**.")
+
+
+def summary_message(day: date, rows: list[tuple[str, str, list[Issue]]]) -> str:
+    """rows: (person name, delivery status, issues). Names grouped by kind of problem."""
     if not rows:
-        return f"**When I Work timesheet check for {day_label(day)}**: nobody flagged."
-    lines = [f"**When I Work timesheet check for {day_label(day)}**: {len(rows)} flagged"]
-    for name, status, issues in sorted(rows, key=lambda r: r[0].lower()):
-        lines.append(f"\n**{name}** ({status})")
-        lines += [f"• {describe(i, locations)}" for i in issues]
+        return f"{_title(day)}\nNobody flagged."
+    lines = [_title(day)]
+    for key, heading, _ in CATEGORIES:
+        names = sorted({name for name, _, issues in rows if any(category(i) == key for i in issues)}, key=str.lower)
+        if names:
+            lines.append(f"- __{heading}__: {', '.join(names)}")
+    undelivered = sorted((f"{name} ({status})" for name, status, _ in rows if status not in DELIVERED), key=str.lower)
+    if undelivered:
+        lines.append(f"- __Not DMed__: {', '.join(undelivered)}")
     return "\n".join(lines)

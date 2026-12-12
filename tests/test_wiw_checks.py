@@ -111,18 +111,34 @@ class RuleTests(unittest.TestCase):
 
 
 class MessageTests(unittest.TestCase):
-    def test_agent_message_names_location_and_totals(self):
-        issues = check([shift("14:00", "18:00")], [entry("14:00", "18:32")])
-        text = agent_message(DAY, issues, LOCATIONS)
-        self.assertIn("Thu Dec 10, 2026", text)
-        self.assertIn("White Glove 2:00 PM–6:00 PM: scheduled 4h 00m, clocked 4h 32m (+0h 32m)", text)
+    def over(self):
+        return check([shift("14:00", "18:00")], [entry("14:00", "18:32")])
 
-    def test_open_message(self):
-        text = agent_message(DAY, check([], [entry("09:05", None)]), LOCATIONS)
-        self.assertIn("Not clocked out: White Glove, clocked in at 9:05 AM.", text)
+    def test_agent_message_format(self):
+        text = agent_message(DAY, self.over(), today=DAY + datetime.timedelta(days=1))
+        self.assertEqual(text, "**When I Work timesheet check for Thu Dec 10, 2026**\n"
+                               "- You worked more than scheduled yesterday. Please submit a WIW adjustment request in any "
+                               "server channel where you have permission to post by running **/workflow**.")
+
+    def test_agent_message_joins_kinds_and_dates_older_days(self):
+        issues = check([shift("14:00", "16:00")], [entry("10:00", "10:30"), entry("14:00", None)])
+        text = agent_message(DAY, issues, today=DAY + datetime.timedelta(days=5))
+        self.assertIn("- You worked without a scheduled shift and have not clocked out on Thu Dec 10, 2026.", text)
+
+    def test_summary_groups_names_by_kind(self):
+        rows = [("Zoe", "DM sent", self.over()), ("Al", "DM sent", self.over()),
+                ("Bo", "no Discord link", check([], [entry("09:00", None)])),
+                ("Cy", "DM failed", check([], [entry("09:00", "10:00")]))]
+        self.assertEqual(summary_message(DAY, rows), "\n".join([
+            "**When I Work timesheet check for Thu Dec 10, 2026**",
+            "- __Clocked in without a scheduled shift__: Cy",
+            "- __Not clocked out__: Bo",
+            "- __Worked more than scheduled__: Al, Zoe",
+            "- __Not DMed__: Bo (no Discord link), Cy (DM failed)",
+        ]))
 
     def test_empty_summary(self):
-        self.assertIn("nobody flagged", summary_message(DAY, [], LOCATIONS))
+        self.assertIn("Nobody flagged", summary_message(DAY, []))
 
 
 class ScheduleTests(unittest.TestCase):
@@ -195,10 +211,11 @@ class RunTests(unittest.TestCase):
     def test_live_dms_agent_and_owner_summary(self):
         result = self.run_check(self.make({"DRY_RUN_ALERTS": "false"}))
         self.assertEqual([uid for uid, _ in self.sent], [AGENT_DISCORD, OWNER])
-        self.assertIn("Not clocked out: White Glove", self.sent[0][1])
+        self.assertIn("- You have not clocked out on Thu Dec 10, 2026.", self.sent[0][1])
         summary = self.sent[1][1]
-        self.assertIn("**Alex Agent** (DM sent)", summary)
-        self.assertIn("**Nora Nolink** (no Discord link)", summary)
+        self.assertIn("- __Not clocked out__: Alex Agent", summary)
+        self.assertIn("- __Clocked in without a scheduled shift__: Nora Nolink", summary)
+        self.assertIn("- __Not DMed__: Nora Nolink (no Discord link)", summary)
         self.assertIn("2 flagged, 1 DM(s) sent", result)
 
     def test_rerun_does_not_send_twice(self):
@@ -228,7 +245,7 @@ class RunTests(unittest.TestCase):
     def test_closed_dms_reported_in_summary(self):
         self.run_check(self.make({"DRY_RUN_ALERTS": "false"}, dm_fails={AGENT_DISCORD}))
         self.assertEqual([uid for uid, _ in self.sent], [OWNER])
-        self.assertIn("**Alex Agent** (DM failed", self.sent[0][1])
+        self.assertIn("- __Not DMed__: Alex Agent (DM failed)", self.sent[0][1])
 
     def test_wiw_failure_tells_summary_recipient(self):
         checker = self.make({"DRY_RUN_ALERTS": "false"})
@@ -254,7 +271,8 @@ class RunTests(unittest.TestCase):
         self.run_check(self.make({"DRY_RUN_ALERTS": "false", "WIW_CHECKS_SUMMARY_CHANNEL_ID": "900"}))
         self.assertEqual([uid for uid, _ in self.sent], [AGENT_DISCORD])
         self.assertEqual(len(self.posted), 1)
-        self.assertIn("**Alex Agent** (DM sent)", self.posted[0])
+        self.assertIn("- __Not clocked out__: Alex Agent", self.posted[0])
+        self.assertNotIn("Alex Agent (", self.posted[0])
 
     def test_dry_run_never_posts_to_channel(self):
         self.run_check(self.make({"DRY_RUN_ALERTS_USER_ID": str(DRY_USER), "WIW_CHECKS_SUMMARY_CHANNEL_ID": "900"}))
@@ -271,7 +289,8 @@ class RunTests(unittest.TestCase):
     def test_preview_sends_nothing(self):
         text = asyncio.run(self.make({"DRY_RUN_ALERTS": "false"}).preview(DAY, now=NOW))
         self.assertEqual(self.sent, [])
-        self.assertIn("**Alex Agent** (would DM)", text)
+        self.assertIn("- __Not clocked out__: Alex Agent", text)
+        self.assertIn("- __Not DMed__: Nora Nolink (no Discord link)", text)
 
 
 if __name__ == "__main__":
