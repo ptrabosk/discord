@@ -282,7 +282,7 @@ def agent_message(day: date, issues: list[Issue], today: date | None = None) -> 
 DATED_LINES = {
     "unscheduled": "You worked without a scheduled shift on {dates}.",
     "open": "You did not clock out on {dates}.",
-    "missed": "You didn't clock in on {dates}. Submit a request for these only if you forgot to clock in.",
+    "missed": "You didn't clock in on {dates}. Submit a request for {these} only if you forgot to clock in.",
     "wrong": "You clocked into the wrong schedule on {dates}.",
 }
 
@@ -295,8 +295,9 @@ def backfill_message(issues_by_day: dict[date, list[Issue]]) -> str:
     lines = [f"**When I Work timesheet check for {span}**"]
     for key, _, _ in CATEGORIES:
         dates = [md(d) for d in issue_days(issues, key)]
+        these = "this shift" if len(dates) == 1 else "these"
         if dates and key in DATED_LINES:
-            lines.append(f"- {DATED_LINES[key].format(dates=', '.join(dates))}")
+            lines.append(f"- {DATED_LINES[key].format(dates=', '.join(dates), these=these)}")
     return "\n".join(lines) + f"\n{REQUEST}, one for each date."
 
 

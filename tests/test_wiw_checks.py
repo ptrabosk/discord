@@ -1,4 +1,5 @@
 import asyncio
+import dataclasses
 import datetime
 import os
 import tempfile
@@ -11,7 +12,7 @@ import discord
 from bot import wiw_checks
 from bot.wiw_checks import SEND_AT, WiwDailyCheck, parse_days, pay_period, payroll_message, previous_day
 from database import database
-from scheduling.daily_check import Shift, agent_message, build_blocks, find_issues, summary_message
+from scheduling.daily_check import Shift, agent_message, backfill_message, build_blocks, find_issues, summary_message
 from scheduling.time import TZ
 from scheduling.wiw import WiwPerson, WiwShift, WiwTime
 
@@ -199,6 +200,12 @@ class MessageTests(unittest.TestCase):
             "- You clocked into the wrong schedule on Thu Dec 10, 2026. Please submit a WIW adjustment request in any "
             "server channel where you have permission to post by running **/workflow**.",
         ])
+
+    def test_backfill_message_says_these_for_several_missed_days(self):
+        missed = check([shift("09:00", "10:00")], [])
+        before = [dataclasses.replace(i, window=tuple(t - datetime.timedelta(days=1) for t in i.window)) for i in missed]
+        text = backfill_message({DAY: missed, DAY - datetime.timedelta(days=1): before})
+        self.assertIn("- You didn't clock in on 12/9, 12/10. Submit a request for these only if you forgot", text)
 
     def test_summary_lists_missed_and_wrong(self):
         rows = [("Al", "DM sent", check([shift("09:00", "10:00")], []), []),
@@ -570,7 +577,7 @@ class RunTests(unittest.TestCase):
         self.assertEqual(self.sent, [(AGENT_DISCORD, "\n".join([
             "**When I Work timesheet check for 12/8 – 12/10**",
             "- You did not clock out on 12/10.",
-            "- You didn't clock in on 12/8. Submit a request for these only if you forgot to clock in.",
+            "- You didn't clock in on 12/8. Submit a request for this shift only if you forgot to clock in.",
             "Please submit a WIW adjustment request in any server channel where you have permission to post by running "
             "**/workflow**, one for each date.",
         ]))])
