@@ -271,12 +271,14 @@ class PayrollTests(unittest.TestCase):
     def test_payroll_uses_first_names_and_initials_for_clashes(self):
         d = datetime.date
         text = payroll_message(d(2026, 11, 23), d(2026, 12, 6),
-                               {"over": {"Alex Agent": [d(2026, 12, 1)], "Alex Brown": [d(2026, 12, 2)],
+                               {"over": {"Olive Over": [d(2026, 12, 1)]},
+                                "open": {"Alex Agent": [d(2026, 12, 1)], "Alex Brown": [d(2026, 12, 2)],
                                          "Nora Nolink": [d(2026, 12, 3)]},
                                 "unscheduled": {"Nora Nolink": [d(2026, 12, 4)]}},
                                {"Nora Nolink": {d(2026, 12, 5): [None]}})
         self.assertIn("__No shift__\n- Nora: 12/4", text)
-        self.assertIn("__Worked more__\n- Alex A.: 12/1\n- Alex B.: 12/2\n- Nora: 12/3", text)
+        self.assertIn("__No clock out__\n- Alex A.: 12/1\n- Alex B.: 12/2\n- Nora: 12/3", text)
+        self.assertNotIn("Olive", text)  # working more than scheduled is left out of /paycheck
         self.assertIn("__Pending adjustment__\n- Nora: 12/5", text)
 
     def test_nothing_to_fix(self):

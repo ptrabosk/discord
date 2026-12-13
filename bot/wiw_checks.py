@@ -389,7 +389,6 @@ def pay_period(now):
 PAYCHECK_HEADINGS = {
     "unscheduled": "No shift",
     "open": "No clock out",
-    "over": "Worked more",
     "missed": "Not in",
     "wrong": "Wrong schedule",
 }
@@ -450,7 +449,7 @@ def payroll_message(first, last, flagged, pending):
     """flagged: category -> person's full name -> dates; pending: full name -> date -> links to the requests' cards."""
     lines = [f"**Payroll check: {_md(first)} – {_md(last)}**"]
     sections = [(PAYCHECK_HEADINGS[key], {name: {d: [] for d in days} for name, days in flagged.get(key, {}).items()})
-                for key, _, _ in CATEGORIES]
+                for key, _, _ in CATEGORIES if key in PAYCHECK_HEADINGS]
     sections.append(("Pending adjustment", pending))
     shown = short_names([name for _, people in sections for name in people])
     for heading, people in sections:
