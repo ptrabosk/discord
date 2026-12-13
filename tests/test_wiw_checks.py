@@ -177,7 +177,7 @@ class MessageTests(unittest.TestCase):
         self.assertEqual(summary_message(DAY, rows), "\n".join([
             "**When I Work timesheet check for Thu Dec 10, 2026**",
             "- __Clocked in without a scheduled shift__: Cy",
-            "- __Not clocked out__: Bo",
+            "- __Didn't clock out__: Bo",
             "- __Worked more than scheduled__: Al, Zoe",
             "- __Not DMed__: Bo (no Discord link), Cy (DM failed)",
         ]))
@@ -186,7 +186,7 @@ class MessageTests(unittest.TestCase):
         rows = [("Al", "DM sent", self.over(), []), ("Bo", "adjustment submitted", [], self.over())]
         text = summary_message(DAY, rows)
         self.assertIn("- __Worked more than scheduled__: Al\n", text)
-        self.assertIn("- __Adjustment already submitted__: Bo", text)
+        self.assertIn("- __Pending adjustment__: Bo", text)
         self.assertNotIn("Not DMed", text)
 
     def test_empty_summary(self):
@@ -328,7 +328,7 @@ class RunTests(unittest.TestCase):
         self.assertEqual([uid for uid, _ in self.sent], [AGENT_DISCORD, OWNER])
         self.assertIn("- You have not clocked out on Thu Dec 10, 2026.", self.sent[0][1])
         summary = self.sent[1][1]
-        self.assertIn("- __Not clocked out__: Alex Agent", summary)
+        self.assertIn("- __Didn't clock out__: Alex Agent", summary)
         self.assertIn("- __Clocked in without a scheduled shift__: Nora Nolink", summary)
         self.assertIn("- __Not DMed__: Nora Nolink (no Discord link)", summary)
         self.assertIn("2 flagged, 1 DM(s) sent", result)
@@ -386,7 +386,7 @@ class RunTests(unittest.TestCase):
         self.run_check(self.make({"DRY_RUN_ALERTS": "false", "WIW_CHECKS_SUMMARY_CHANNEL_ID": "900"}))
         self.assertEqual([uid for uid, _ in self.sent], [AGENT_DISCORD])
         self.assertEqual(len(self.posted), 1)
-        self.assertIn("- __Not clocked out__: Alex Agent", self.posted[0])
+        self.assertIn("- __Didn't clock out__: Alex Agent", self.posted[0])
         self.assertNotIn("Alex Agent (", self.posted[0])
 
     def test_dry_run_never_posts_to_channel(self):
@@ -418,14 +418,14 @@ class RunTests(unittest.TestCase):
         self.add_adjustment()
         self.run_check(self.make({"DRY_RUN_ALERTS": "false"}))
         self.assertEqual([uid for uid, _ in self.sent], [OWNER])
-        self.assertIn("- __Adjustment already submitted__: Alex Agent", self.sent[0][1])
-        self.assertNotIn("__Not clocked out__", self.sent[0][1])
+        self.assertIn("- __Pending adjustment__: Alex Agent", self.sent[0][1])
+        self.assertNotIn("__Didn't clock out__", self.sent[0][1])
 
     def test_submission_matched_by_email(self):
         self.add_adjustment(user=1, email="nolink@example.com", start="2026-12-10T09:00:00-05:00",
                             end="2026-12-10T10:00:00-05:00")
         self.run_check(self.make({"DRY_RUN_ALERTS": "false"}))
-        self.assertIn("- __Adjustment already submitted__: Nora Nolink", self.sent[-1][1])
+        self.assertIn("- __Pending adjustment__: Nora Nolink", self.sent[-1][1])
 
     def test_rejected_or_other_day_submission_still_dms(self):
         self.add_adjustment(status="Rejected")
@@ -437,7 +437,7 @@ class RunTests(unittest.TestCase):
         self.add_adjustment(start="2026-12-10T18:00:00-05:00", end="2026-12-10T20:00:00-05:00")
         self.run_check(self.make({"DRY_RUN_ALERTS": "false"}))
         self.assertEqual([uid for uid, _ in self.sent], [AGENT_DISCORD, OWNER])
-        self.assertNotIn("Adjustment already submitted", self.sent[-1][1])
+        self.assertNotIn("Pending adjustment", self.sent[-1][1])
 
     def test_request_times_within_slack_cover_the_shift(self):
         self.add_adjustment(start="2026-12-10T16:20:00-05:00", end="2026-12-10T17:00:00-05:00")
@@ -482,7 +482,7 @@ class RunTests(unittest.TestCase):
     def test_release_does_not_hide_other_problems(self):
         self.add_release("2026-12-10T14:00:00-05:00")
         self.run_check(self.make({"DRY_RUN_ALERTS": "false"}))  # 2-4pm shift, still clocked in
-        self.assertIn("- __Not clocked out__: Alex Agent", self.sent[-1][1])
+        self.assertIn("- __Didn't clock out__: Alex Agent", self.sent[-1][1])
 
     def backfill(self, checker, *days):
         with patch.object(wiw_checks, "audit"):
@@ -509,7 +509,7 @@ class RunTests(unittest.TestCase):
         self.assertEqual(self.posted, ["\n".join([
             "**When I Work timesheet check for 12/8 – 12/10**", "",
             "__Clocked in without a scheduled shift__", "- Nora Nolink: 12/10", "",
-            "__Not clocked out__", "- Alex Agent: 12/10", "",
+            "__Didn't clock out__", "- Alex Agent: 12/10", "",
             "__Didn't clock in__", "- Alex Agent: 12/8", "",
             "__Not DMed__", "- Nora Nolink (no Discord link)",
         ])])
@@ -553,6 +553,46 @@ class RunTests(unittest.TestCase):
         self.assertEqual([uid for uid, _ in self.sent], [DRY_USER, DRY_USER])
         self.assertEqual(self.posted, [])
 
+    def set_cards(self):
+        """Give every stored request a review card: channel 50, message 100 + its row id."""
+        with database.connect() as con:
+            con.execute("UPDATE form_submissions SET review_channel_id=50, review_message_id=100+id")
+
+    def test_pending_adjustment_links_to_its_card(self):
+        self.add_adjustment()
+        self.set_cards()
+        checker = self.make({"DRY_RUN_ALERTS": "false"})
+        checker.bot.guild_id = 40
+        self.run_check(checker)
+        self.assertIn("- __Pending adjustment__: [Alex Agent](<https://discord.com/channels/40/50/101>)", self.sent[0][1])
+
+    def test_approved_adjustment_is_left_out_and_not_dmed(self):
+        self.add_adjustment(status="Approved")
+        self.run_check(self.make({"DRY_RUN_ALERTS": "false"}))
+        self.assertNotIn(AGENT_DISCORD, [uid for uid, _ in self.sent])
+        self.assertNotIn("Alex Agent", self.sent[0][1])
+
+    def test_only_pending_cards_are_linked_and_several_are_numbered(self):
+        self.add_adjustment(status="Approved")
+        self.add_adjustment()
+        self.add_adjustment(start="2026-12-10T14:05:00-05:00")
+        self.set_cards()
+        checker = self.make({"DRY_RUN_ALERTS": "false"})
+        checker.bot.guild_id = 40
+        self.run_check(checker)
+        url = "https://discord.com/channels/40/50/"
+        self.assertIn(f"- __Pending adjustment__: [Alex Agent](<{url}102>) [2](<{url}103>)", self.sent[0][1])
+        self.assertNotIn(f"{url}101", self.sent[0][1])
+
+    def test_backfill_links_each_date(self):
+        self.add_adjustment()
+        self.set_cards()
+        checker = self.backfill_checker()
+        checker.bot.guild_id = 40
+        self.backfill(checker, 8, 9, 10)
+        self.assertIn("__Didn't clock in__\n- Alex Agent: 12/8", self.sent[-1][1])
+        self.assertIn("__Pending adjustment__\n- Alex Agent: [12/10](<https://discord.com/channels/40/50/101>)", self.sent[-1][1])
+
     def test_backfill_preview_sends_nothing(self):
         days = [datetime.date(2026, 12, d) for d in (8, 9, 10)]
         text = asyncio.run(self.backfill_checker().preview_backfill(days, now=NOW))
@@ -586,7 +626,7 @@ class RunTests(unittest.TestCase):
     def test_preview_sends_nothing(self):
         text = asyncio.run(self.make({"DRY_RUN_ALERTS": "false"}).preview(DAY, now=NOW))
         self.assertEqual(self.sent, [])
-        self.assertIn("- __Not clocked out__: Alex Agent", text)
+        self.assertIn("- __Didn't clock out__: Alex Agent", text)
         self.assertIn("- __Not DMed__: Nora Nolink (no Discord link)", text)
 
 

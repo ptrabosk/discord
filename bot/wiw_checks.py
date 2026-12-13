@@ -5,6 +5,7 @@ scheduling/daily_check.py), skipping the Fashion Nova and Admin locations. Each 
 is on (the default), every DM goes to DRY_RUN_ALERTS_USER_ID instead and no agent or owner is messaged.
 """
 import asyncio
+import dataclasses
 import datetime
 import logging
 import os
@@ -17,8 +18,9 @@ from bot.shift_releases import split_message
 from database.database import (audit, emergency_releases, get_verified_by_email, mark_wiw_check_sent,
                                pending_adjustments, timesheet_adjustments, wiw_check_was_sent)
 from integrations.google_sheets import field, truthy
-from scheduling.daily_check import (CATEGORIES, SUBMITTED, agent_message, backfill_message, category, covered, day_label,
-                                    day_window, find_issues, released, summary_message, to_shifts)
+from scheduling.daily_check import (CATEGORIES, PENDING, SUBMITTED, agent_message, backfill_message, category,
+                                    covered, day_label, day_window, find_issues, released, summary_message, to_shifts,
+                                    with_links)
 from scheduling.time import TZ
 
 log = logging.getLogger(__name__)
@@ -160,8 +162,14 @@ class WiwDailyCheck:
             log.warning("WIW check: could not DM user %s", user_id)
             return False
 
+    def _card_link(self, channel_id, message_id):
+        """The request's review card in Discord, or None if it was never posted."""
+        if not channel_id or not message_id:
+            return None
+        return f"https://discord.com/channels/{self.bot.guild_id}/{channel_id}/{message_id}"
+
     async def _rows(self, day, now, data=None, excluded=None, ids=None):
-        """(wiw id, name, Discord id, issues still open, issues a request covers) per flagged person. `data`,
+        """(wiw id, name, Discord id, issues still open, issues a pending request covers) per flagged person. `data`,
         `excluded` and `ids` can be passed in to check many days from one fetch."""
         if data is None:
             _, people, issues = await self.gather(day, now)
@@ -180,16 +188,24 @@ class WiwDailyCheck:
             name = (person.name or person.email) if person else f"When I Work user {wiw_id}"
             email = person.email if person else ""
             discord_id = self.lookup(ids, email)
-            mine = [_request_window(start, end) for uid, mail, start, end in requests
-                    if (discord_id and uid == discord_id) or (email and mail == email)]
-            mine = [w for w in mine if w]
+            mine = [(_request_window(r[2], r[3]), r[4] == "Approved", self._card_link(r[5], r[6])) for r in requests
+                    if (discord_id and r[0] == discord_id) or (email and r[1] == email)]
             given_up = [_parse_et(start) for uid, mail, start in releases
                         if (discord_id and uid == discord_id) or (email and mail == email)]
             found = [i for i in found if not released(i, [s for s in given_up if s])]
             if not found:
                 continue  # every flag was a shift the person released: nothing to report
-            done = [i for i in found if covered(i, mine)]
-            rows.append((wiw_id, name, discord_id, [i for i in found if i not in done], done))
+            still_open, done = [], []
+            for issue in found:
+                hits = [(approved, link) for window, approved, link in mine if window and covered(issue, [window])]
+                if not hits:
+                    still_open.append(issue)
+                    continue
+                # An approved request settles the shift: no DM and nothing in the summary. Only pending ones are listed.
+                done += [dataclasses.replace(issue, link=link) for approved, link in hits if not approved]
+            if not still_open and not done:
+                continue
+            rows.append((wiw_id, name, discord_id, still_open, done))
         return rows
 
     async def payroll_report(self, now=None):
@@ -397,15 +413,22 @@ def _days_title(days):
 
 def backfill_summary(days, people, undelivered):
     """One summary for several days: names by kind of problem, each with their dates."""
+    people = list(people)
     sections = [(heading, [(p["name"], [d for d, found in p["open"].items() if any(category(i) == key for i in found)])
                            for p in people]) for key, heading, _ in CATEGORIES]
-    sections.append(("Adjustment already submitted", [(p["name"], list(p["covered"])) for p in people]))
     lines = [_days_title(days)]
     for heading, entries in sections:
         entries = sorted(((n, sorted(dates)) for n, dates in entries if dates), key=lambda e: e[0].lower())
         if entries:
             lines.append(f"\n__{heading}__")
             lines += [f"- {name}: {', '.join(_md(d) for d in dates)}" for name, dates in entries]
+    entries = []
+    for p in sorted(people, key=lambda p: p["name"].lower()):
+        dates = [with_links(_md(d), issues) for d, issues in sorted(p["covered"].items()) if issues]
+        if dates:
+            entries.append(f"- {p['name']}: {', '.join(dates)}")
+    if entries:
+        lines += [f"\n__{PENDING}__", *entries]
     if len(lines) == 1:
         lines.append("Nobody flagged.")
     if undelivered:

@@ -181,11 +181,13 @@ def emergency_releases(since, until):
 def timesheet_adjustments(since, until):
     """Timesheet adjustment requests (the /workflow When I Work form) that are not Rejected and whose shift starts
     between `since` and `until` (YYYY-MM-DD, New York, inclusive), as
-    (discord_user_id, lower-cased email, start_time_et, end_time_et) with ISO times."""
+    (discord_user_id, lower-cased email, start_time_et, end_time_et, status, review_channel_id, review_message_id)
+    with ISO times. The review ids locate the request's card in Discord."""
     try:
         with connect() as con:
             return con.execute(
-                "SELECT discord_user_id, lower(employee_email), start_time_et, end_time_et FROM form_submissions "
+                "SELECT discord_user_id, lower(employee_email), start_time_et, end_time_et, status, review_channel_id, "
+                "review_message_id FROM form_submissions "
                 "WHERE form_type='when_i_work' AND form_subtype='timesheet_adjustment' AND status != 'Rejected' "
                 "AND substr(start_time_et, 1, 10) BETWEEN ? AND ?",
                 (since, until),

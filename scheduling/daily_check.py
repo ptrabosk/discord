@@ -4,7 +4,7 @@ For one New York day:
 - Shifts at one location that touch or overlap merge into a block (2-4pm + 4-6pm is one 4h block).
   Shifts with a gap, or at different locations, are separate blocks.
 - Each time entry goes to the same-location block it overlaps most; one that overlaps none is unscheduled time.
-- "Not clocked out": an entry with no end time.
+- "Didn't clock out": an entry with no end time.
 - "Over schedule": a block's clocked time is more than 15 minutes above its scheduled time.
   Unscheduled time counts as 0 scheduled minutes. A block with an open entry is reported as open only.
 - A block with no entry at its own location is "wrong schedule" when more than 15 minutes were clocked at another
@@ -50,6 +50,8 @@ class Issue:
     # The span an adjustment request must overlap to cover this issue: the scheduled block, or for unscheduled
     # time the clocked span.
     window: tuple[datetime, datetime] | None = None
+    # For an issue a pending adjustment request covers: the link to the request's card in Discord.
+    link: str | None = None
 
 
 def day_window(day: date) -> tuple[datetime, datetime]:
@@ -174,7 +176,7 @@ def find_issues(day: date, shifts: list[Shift], times: list[WiwTime], excluded_l
 # the last two have lines of their own (OWN_LINES).
 CATEGORIES = (
     ("unscheduled", "Clocked in without a scheduled shift", "worked without a scheduled shift"),
-    ("open", "Not clocked out", "have not clocked out"),
+    ("open", "Didn't clock out", "have not clocked out"),
     ("over", "Worked more than scheduled", "worked more than scheduled"),
     ("missed", "Didn't clock in", None),
     ("wrong", "Clocked into the wrong schedule", None),
@@ -258,8 +260,19 @@ def backfill_message(issues_by_day: dict[date, list[Issue]]) -> str:
     return "\n".join(lines) + f"\n{REQUEST}, one for each date."
 
 
+PENDING = "Pending adjustment"  # heading for issues a request still waiting for review covers
+
+
+def with_links(text: str, issues: list[Issue]) -> str:
+    """`text` linked to the request card behind `issues`; further cards follow as [2], [3]. The <> stops previews."""
+    links = list(dict.fromkeys(i.link for i in issues if i.link))
+    if not links:
+        return text
+    return " ".join([f"[{text}](<{links[0]}>)"] + [f"[{n}](<{url}>)" for n, url in enumerate(links[1:], 2)])
+
+
 def summary_message(day: date, rows: list[tuple[str, str, list[Issue], list[Issue]]]) -> str:
-    """rows: (person name, delivery status, issues still open, issues an adjustment request already covers)."""
+    """rows: (person name, delivery status, issues still open, issues a pending adjustment request covers)."""
     if not rows:
         return f"{_title(day)}\nNobody flagged."
     lines = [_title(day)]
@@ -267,9 +280,9 @@ def summary_message(day: date, rows: list[tuple[str, str, list[Issue], list[Issu
         names = sorted({r[0] for r in rows if any(category(i) == key for i in r[2])}, key=str.lower)
         if names:
             lines.append(f"- __{heading}__: {', '.join(names)}")
-    submitted = sorted({r[0] for r in rows if r[3]}, key=str.lower)
-    if submitted:
-        lines.append(f"- __Adjustment already submitted__: {', '.join(submitted)}")
+    names = [with_links(r[0], r[3]) for r in sorted(rows, key=lambda r: r[0].lower()) if r[3]]
+    if names:
+        lines.append(f"- __{PENDING}__: {', '.join(names)}")
     undelivered = sorted((f"{r[0]} ({r[1]})" for r in rows if r[1] not in DELIVERED), key=str.lower)
     if undelivered:
         lines.append(f"- __Not DMed__: {', '.join(undelivered)}")
