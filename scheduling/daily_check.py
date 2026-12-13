@@ -283,9 +283,9 @@ def backfill_message(issues_by_day: dict[date, list[Issue]]) -> str:
 PENDING = "Pending adjustment"  # heading for issues a request still waiting for review covers
 
 
-def with_links(text: str, issues: list[Issue]) -> str:
-    """`text` linked to the request card behind `issues`; further cards follow as [2], [3]. The <> stops previews."""
-    links = list(dict.fromkeys(i.link for i in issues if i.link))
+def with_links(text: str, links: list[str | None]) -> str:
+    """`text` linked to a request's card; further cards follow as [2], [3]. The <> stops previews."""
+    links = list(dict.fromkeys(url for url in links if url))
     if not links:
         return text
     return " ".join([f"[{text}](<{links[0]}>)"] + [f"[{n}](<{url}>)" for n, url in enumerate(links[1:], 2)])
@@ -317,7 +317,7 @@ def summary_message(day: date, rows: list[tuple[str, str, list[Issue], list[Issu
         names = sorted({r[0] for r in rows if any(category(i) == key for i in r[2])}, key=str.lower)
         if names:
             lines.append(f"- __{heading}__: {', '.join(names)}")
-    names = [with_links(r[0], r[3]) for r in sorted(rows, key=lambda r: r[0].lower()) if r[3]]
+    names = [with_links(r[0], [i.link for i in r[3]]) for r in sorted(rows, key=lambda r: r[0].lower()) if r[3]]
     if names:
         lines.append(f"- __{PENDING}__: {', '.join(names)}")
     undelivered = sorted((f"{r[0]} ({r[1]})" for r in rows if r[1] not in DELIVERED), key=str.lower)

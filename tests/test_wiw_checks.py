@@ -261,11 +261,11 @@ class PayrollTests(unittest.TestCase):
         text = payroll_message(d(2026, 11, 23), d(2026, 12, 6),
                                {"missed": {"Zoe": [d(2026, 12, 2), d(2026, 11, 30)], "al": [d(2026, 12, 1)]},
                                 "open": {}, "over": {}, "unscheduled": {}, "wrong": {}},
-                               {"Bo": [d(2026, 12, 3)]})
+                               {"Bo": {d(2026, 12, 3): ["https://x/1", "https://x/2"], d(2026, 12, 4): [None]}})
         self.assertEqual(text, "\n".join([
             "**Payroll check: 11/23 – 12/6**", "",
             "__Not in__", "- al: 12/1", "- Zoe: 11/30, 12/2", "",
-            "__Pending adjustment__", "- Bo: 12/3",
+            "__Pending adjustment__", "- Bo: [12/3](<https://x/1>) [2](<https://x/2>), 12/4",
         ]))
 
     def test_payroll_uses_first_names_and_initials_for_clashes(self):
@@ -274,7 +274,7 @@ class PayrollTests(unittest.TestCase):
                                {"over": {"Alex Agent": [d(2026, 12, 1)], "Alex Brown": [d(2026, 12, 2)],
                                          "Nora Nolink": [d(2026, 12, 3)]},
                                 "unscheduled": {"Nora Nolink": [d(2026, 12, 4)]}},
-                               {"Nora Nolink": [d(2026, 12, 5)]})
+                               {"Nora Nolink": {d(2026, 12, 5): [None]}})
         self.assertIn("__No shift__\n- Nora: 12/4", text)
         self.assertIn("__Worked more__\n- Alex A.: 12/1\n- Alex B.: 12/2\n- Nora: 12/3", text)
         self.assertIn("__Pending adjustment__\n- Nora: 12/5", text)
@@ -650,10 +650,12 @@ class RunTests(unittest.TestCase):
                             email="nolink@example.com")
         with database.connect() as con:
             con.execute("UPDATE form_submissions SET employee_name='Nora Nolink'")
+        self.set_cards()
+        checker.bot.guild_id = 40
         text = asyncio.run(checker.payroll_report(now=datetime.datetime(2026, 12, 14, 9, 0, tzinfo=TZ)))
         self.assertTrue(text.startswith("**Payroll check: 11/30 – 12/13**"))
         self.assertIn("__No clock out__\n- Alex: 12/10\n- Nora: 12/10", text)  # Fashion Nova too
-        self.assertIn("__Pending adjustment__\n- Nora: 12/1", text)
+        self.assertIn("__Pending adjustment__\n- Nora: [12/1](<https://discord.com/channels/40/50/101>)", text)
         self.assertEqual(self.sent, [])
         self.assertEqual(checker.wiw.list_times.await_count, 1)  # one fetch for the whole period
 

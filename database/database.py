@@ -145,11 +145,11 @@ def mark_wiw_check_sent(day, recipient):
 
 def pending_adjustments(since, until):
     """Pending timesheet adjustment requests whose shift starts between `since` and `until` (YYYY-MM-DD, New York,
-    inclusive), as (employee name, start_time_et), oldest first."""
+    inclusive), as (employee name, start_time_et, review channel id, review message id), oldest first."""
     try:
         with connect() as con:
             return con.execute(
-                "SELECT employee_name, start_time_et FROM form_submissions "
+                "SELECT employee_name, start_time_et, review_channel_id, review_message_id FROM form_submissions "
                 "WHERE form_type='when_i_work' AND form_subtype='timesheet_adjustment' AND status = 'Pending' "
                 "AND substr(start_time_et, 1, 10) BETWEEN ? AND ? ORDER BY start_time_et",
                 (since, until),

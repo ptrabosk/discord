@@ -227,8 +227,9 @@ class WiwDailyCheck:
                     flagged[category(issue)].setdefault(name, []).append(day)
             day += datetime.timedelta(days=1)
         pending = {}
-        for name, start in pending_adjustments(first.isoformat(), last.isoformat()):
-            pending.setdefault(name or "Unknown", []).append(datetime.date.fromisoformat(start[:10]))
+        for name, start, channel_id, message_id in pending_adjustments(first.isoformat(), last.isoformat()):
+            links = pending.setdefault(name or "Unknown", {}).setdefault(datetime.date.fromisoformat(start[:10]), [])
+            links.append(self._card_link(channel_id, message_id))
         return payroll_message(first, last, flagged, pending)
 
     async def preview(self, day, now=None):
@@ -432,7 +433,7 @@ def backfill_summary(days, people, undelivered):
             lines += [f"- {name}: {', '.join(_md(d) for d in dates)}" for name, dates in entries]
     entries = []
     for p in sorted(people, key=lambda p: p["name"].lower()):
-        dates = [with_links(_md(d), issues) for d, issues in sorted(p["covered"].items()) if issues]
+        dates = [with_links(_md(d), [i.link for i in issues]) for d, issues in sorted(p["covered"].items()) if issues]
         if dates:
             entries.append(f"- {p['name']}: {', '.join(dates)}")
     if entries:
@@ -446,9 +447,10 @@ def backfill_summary(days, people, undelivered):
 
 
 def payroll_message(first, last, flagged, pending):
-    """flagged: category -> person's full name -> dates; pending: full name -> dates."""
+    """flagged: category -> person's full name -> dates; pending: full name -> date -> links to the requests' cards."""
     lines = [f"**Payroll check: {_md(first)} – {_md(last)}**"]
-    sections = [(PAYCHECK_HEADINGS[key], flagged.get(key, {})) for key, _, _ in CATEGORIES]
+    sections = [(PAYCHECK_HEADINGS[key], {name: {d: [] for d in days} for name, days in flagged.get(key, {}).items()})
+                for key, _, _ in CATEGORIES]
     sections.append(("Pending adjustment", pending))
     shown = short_names([name for _, people in sections for name in people])
     for heading, people in sections:
@@ -457,9 +459,11 @@ def payroll_message(first, last, flagged, pending):
         lines.append(f"\n__{heading}__")
         merged = {}
         for name, days in people.items():
-            merged.setdefault(shown.get(name.strip(), name), set()).update(days)
+            dates = merged.setdefault(shown.get(name.strip(), name), {})
+            for d, links in days.items():
+                dates.setdefault(d, []).extend(links)
         for name in sorted(merged, key=str.lower):
-            lines.append(f"- {name}: {', '.join(_md(d) for d in sorted(merged[name]))}")
+            lines.append(f"- {name}: {', '.join(with_links(_md(d), links) for d, links in sorted(merged[name].items()))}")
     if len(lines) == 1:
         lines.append("Nothing to fix.")
     return "\n".join(lines)
