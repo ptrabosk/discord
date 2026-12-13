@@ -176,9 +176,10 @@ class MessageTests(unittest.TestCase):
         return check([shift("14:00", "18:00")], [entry("14:00", "18:32")])
 
     def test_agent_message_format(self):
-        text = agent_message(DAY, self.over(), today=DAY + datetime.timedelta(days=1))
+        issues = check([], [entry("09:00", "10:00")])
+        text = agent_message(DAY, issues, today=DAY + datetime.timedelta(days=1))
         self.assertEqual(text, "**When I Work timesheet check for Thu Dec 10, 2026**\n"
-                               "- You worked more than scheduled yesterday. Please submit a WIW adjustment request in any "
+                               "- You worked without a scheduled shift yesterday. Please submit a WIW adjustment request in any "
                                "server channel where you have permission to post by running **/workflow**.")
 
     def test_agent_message_joins_kinds_and_dates_older_days(self):
@@ -370,6 +371,35 @@ class RunTests(unittest.TestCase):
         self.assertIn("- __Clocked in without a scheduled shift__: Nora", summary)
         self.assertIn("- __Not DMed__: Nora (no Discord link)", summary)
         self.assertIn("2 flagged, 1 DM(s) sent", result)
+
+    def test_working_more_than_scheduled_is_in_the_summary_but_not_dmed(self):
+        for user, who in ((7, "Alex"), (8, "Nora")):  # Nora has no Discord link: not listed under Not DMed either
+            checker = self.make({"DRY_RUN_ALERTS": "false"})
+            checker.wiw.list_all_shifts = AsyncMock(return_value=[
+                WiwShift(1, user, A, "Thu, 10 Dec 2026 14:00:00 -0500", "Thu, 10 Dec 2026 16:00:00 -0500")])
+            checker.wiw.list_times = AsyncMock(return_value=[entry("14:00", "17:00", user=user)])
+            preview = asyncio.run(checker.preview(DAY, now=NOW))
+            multi = asyncio.run(checker.preview_backfill([DAY], now=NOW))
+            self.assertIn(f"__Worked more than scheduled__\n- {who}: 12/10", multi)
+            with patch.object(wiw_checks, "audit"):
+                asyncio.run(checker.run_backfill([DAY], "test", now=NOW))
+            self.run_check(checker)
+            self.assertEqual({uid for uid, _ in self.sent}, {OWNER})
+            for text in (preview, multi, *(t for _, t in self.sent)):
+                self.assertIn("Worked more than scheduled", text)
+                self.assertNotIn("Not DMed", text)
+            self.sent.clear()
+            with database.connect() as con:
+                con.execute("DELETE FROM wiw_check_sent")
+
+    def test_dm_leaves_out_the_overtime_part(self):
+        checker = self.make({"DRY_RUN_ALERTS": "false"})
+        checker.wiw.list_times = AsyncMock(return_value=[entry("09:00", "10:00"), entry("14:00", "17:00")])
+        self.run_check(checker)
+        self.assertEqual(self.sent[0][0], AGENT_DISCORD)
+        self.assertIn("worked without a scheduled shift", self.sent[0][1])
+        self.assertNotIn("more than scheduled", self.sent[0][1])
+        self.assertIn("- __Worked more than scheduled__: Alex", self.sent[1][1])
 
     def test_rerun_does_not_send_twice(self):
         checker = self.make({"DRY_RUN_ALERTS": "false"})

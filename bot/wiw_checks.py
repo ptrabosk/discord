@@ -18,9 +18,9 @@ from bot.shift_releases import split_message
 from database.database import (audit, emergency_releases, get_verified_by_email, mark_wiw_check_sent,
                                pending_adjustments, timesheet_adjustments, wiw_check_was_sent)
 from integrations.google_sheets import field, truthy
-from scheduling.daily_check import (CATEGORIES, CHECK_TIME, PENDING, SUBMITTED, agent_message, backfill_message, category,
-                                    covered, day_label, day_window, find_issues, released, short_names,
-                                    summary_message, to_shifts, with_links)
+from scheduling.daily_check import (CATEGORIES, CHECK_TIME, PENDING, SUBMITTED, SUMMARY_ONLY, agent_message, backfill_message,
+                                    category, covered, day_label, day_window, find_issues, released, short_names,
+                                    summary_message, to_dm, to_shifts, with_links)
 from scheduling.time import TZ
 
 log = logging.getLogger(__name__)
@@ -235,7 +235,8 @@ class WiwDailyCheck:
     async def preview(self, day, now=None):
         """The summary that a run would send, without sending or recording anything."""
         rows = await self._rows(day, now or datetime.datetime.now(TZ))
-        shown = [(name, SUBMITTED if not remaining else "would DM" if discord_id else "no Discord link", remaining, done)
+        shown = [(name, SUBMITTED if not remaining else SUMMARY_ONLY if not to_dm(remaining)
+                  else "would DM" if discord_id else "no Discord link", remaining, done)
                  for _, name, discord_id, remaining, done in rows]
         return summary_message(day, shown)
 
@@ -263,12 +264,14 @@ class WiwDailyCheck:
                 key = f"{prefix}agent:{wiw_id}"
                 if not found:
                     status = SUBMITTED  # every problem is covered by an adjustment request: no DM
+                elif not to_dm(found):
+                    status = SUMMARY_ONLY
                 elif discord_id is None:
                     status = "no Discord link"
                 elif wiw_check_was_sent(d, key):
                     status = "DM already sent"
                 else:
-                    text = agent_message(day, found, datetime.datetime.now(TZ).date())
+                    text = agent_message(day, to_dm(found), datetime.datetime.now(TZ).date())
                     target = discord_id
                     if self.dry_run:
                         text, target = f"[DRY RUN] would DM {shown.get(name.strip(), name)}\n{text}", self.dry_run_user_id
@@ -304,7 +307,8 @@ class WiwDailyCheck:
         """The combined summary run_backfill would post, without sending or recording anything."""
         by_day = await self._rows_by_day(days, now or datetime.datetime.now(TZ))
         people = _by_person(by_day)
-        unlinked = {p["name"]: "no Discord link" for p in people.values() if p["open"] and p["discord_id"] is None}
+        unlinked = {p["name"]: "no Discord link" for p in people.values()
+                    if p["discord_id"] is None and any(to_dm(found) for found in p["open"].values())}
         return backfill_summary(days, people.values(), unlinked)
 
     async def run_backfill(self, days, by, now=None):
@@ -326,7 +330,8 @@ class WiwDailyCheck:
             shown = short_names(p["name"] for p in people.values())
             for wiw_id, person in people.items():
                 key = f"{prefix}agent:{wiw_id}"
-                todo = {d: found for d, found in person["open"].items() if not wiw_check_was_sent(d.isoformat(), key)}
+                todo = {d: to_dm(found) for d, found in person["open"].items()
+                        if to_dm(found) and not wiw_check_was_sent(d.isoformat(), key)}
                 if not todo:
                     continue
                 if person["discord_id"] is None:

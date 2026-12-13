@@ -192,12 +192,12 @@ def find_issues(day: date, shifts: list[Shift], times: list[WiwTime], excluded_l
     return issues
 
 
-# (category, summary heading, agent phrase), in display order. The agent phrases of the first three share one line;
-# the last two have lines of their own (OWN_LINES).
+# (category, summary heading, agent phrase), in display order. Agent phrases share one line; "missed" and "wrong" have
+# lines of their own (OWN_LINES). "over" is for the summary only: agents are not messaged about it (see to_dm).
 CATEGORIES = (
     ("unscheduled", "Clocked in without a scheduled shift", "worked without a scheduled shift"),
     ("open", "Didn't clock out", "have not clocked out"),
-    ("over", "Worked more than scheduled", "worked more than scheduled"),
+    ("over", "Worked more than scheduled", None),
     ("missed", "Didn't clock in", None),
     ("wrong", "Clocked into the wrong schedule", None),
 )
@@ -208,6 +208,7 @@ OWN_LINES = {
     "wrong": "You clocked into the wrong schedule on {date}. " + REQUEST + ".",
 }
 SUBMITTED = "adjustment submitted"
+SUMMARY_ONLY = "summary only"  # nothing the agent is messaged about
 # Agents type the shift times on the adjustment form, so allow this much either side when matching.
 MATCH_SLACK = timedelta(minutes=30)
 
@@ -225,13 +226,18 @@ def released(issue: Issue, starts: list[datetime]) -> bool:
     return any(lo - MATCH_SLACK <= start < hi for start in starts)
 
 
-DELIVERED = {"DM sent", "would DM", "DM already sent", SUBMITTED}
+DELIVERED = {"DM sent", "would DM", "DM already sent", SUBMITTED, SUMMARY_ONLY}
 
 
 def category(issue: Issue) -> str:
     if issue.kind in ("open", "missed", "wrong"):
         return issue.kind
     return "over" if issue.scheduled_block else "unscheduled"
+
+
+def to_dm(issues: list[Issue]) -> list[Issue]:
+    """The issues an agent is messaged about: all except working more than scheduled."""
+    return [i for i in issues if category(i) != "over"]
 
 
 def day_label(day: date) -> str:
@@ -260,7 +266,6 @@ def agent_message(day: date, issues: list[Issue], today: date | None = None) -> 
 DATED_LINES = {
     "unscheduled": "You worked without a scheduled shift on {dates}.",
     "open": "You did not clock out on {dates}.",
-    "over": "You worked more than scheduled on {dates}.",
     "missed": "You didn't clock in on {dates}. Submit a request for these only if you forgot to clock in.",
     "wrong": "You clocked into the wrong schedule on {dates}.",
 }
@@ -275,7 +280,7 @@ def backfill_message(issues_by_day: dict[date, list[Issue]]) -> str:
     lines = [f"**When I Work timesheet check for {span}**"]
     for key, _, _ in CATEGORIES:
         dates = [md(d) for d in days if any(category(i) == key for i in issues_by_day[d])]
-        if dates:
+        if dates and key in DATED_LINES:
             lines.append(f"- {DATED_LINES[key].format(dates=', '.join(dates))}")
     return "\n".join(lines) + f"\n{REQUEST}, one for each date."
 
