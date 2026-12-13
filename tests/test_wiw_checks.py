@@ -484,6 +484,81 @@ class RunTests(unittest.TestCase):
         self.run_check(self.make({"DRY_RUN_ALERTS": "false"}))  # 2-4pm shift, still clocked in
         self.assertIn("- __Not clocked out__: Alex Agent", self.sent[-1][1])
 
+    def backfill(self, checker, *days):
+        with patch.object(wiw_checks, "audit"):
+            return asyncio.run(checker.run_backfill([datetime.date(2026, 12, d) for d in days], by="1", now=NOW))
+
+    def backfill_checker(self, env=None, **kwargs):
+        """Alex: no clock-in on 12/8, still clocked in on 12/10. Nora (no Discord link): unscheduled on 12/10."""
+        checker = self.make({"DRY_RUN_ALERTS": "false", **(env or {})}, **kwargs)
+        checker.wiw.list_all_shifts = AsyncMock(return_value=[
+            WiwShift(1, 7, A, "Tue, 08 Dec 2026 14:00:00 -0500", "Tue, 08 Dec 2026 16:00:00 -0500"),
+            WiwShift(2, 7, A, "Thu, 10 Dec 2026 14:00:00 -0500", "Thu, 10 Dec 2026 16:00:00 -0500")])
+        return checker
+
+    def test_backfill_sends_one_dm_per_person_and_one_summary(self):
+        checker = self.backfill_checker({"WIW_CHECKS_SUMMARY_CHANNEL_ID": "900"})
+        result = self.backfill(checker, 8, 9, 10)
+        self.assertEqual(self.sent, [(AGENT_DISCORD, "\n".join([
+            "**When I Work timesheet check for 12/8 – 12/10**",
+            "- You did not clock out on 12/10.",
+            "- You didn't clock in on 12/8. Submit a request for these only if you forgot to clock in.",
+            "Please submit a WIW adjustment request in any server channel where you have permission to post by running "
+            "**/workflow**, one for each date.",
+        ]))])
+        self.assertEqual(self.posted, ["\n".join([
+            "**When I Work timesheet check for 12/8 – 12/10**", "",
+            "__Clocked in without a scheduled shift__", "- Nora Nolink: 12/10", "",
+            "__Not clocked out__", "- Alex Agent: 12/10", "",
+            "__Didn't clock in__", "- Alex Agent: 12/8", "",
+            "__Not DMed__", "- Nora Nolink (no Discord link)",
+        ])])
+        self.assertIn("2 people flagged, 1 DM(s) sent (one per person)", result)
+        self.assertEqual(checker.wiw.list_times.await_count, 1)
+
+    def test_backfill_rerun_sends_nothing(self):
+        checker = self.backfill_checker()
+        self.backfill(checker, 8, 9, 10)
+        self.sent.clear()
+        self.backfill(checker, 8, 9, 10)
+        self.assertEqual(self.sent, [])
+
+    def test_backfill_leaves_out_dates_the_nightly_run_sent(self):
+        checker = self.backfill_checker()
+        self.run_check(checker)  # 12/10
+        self.sent.clear()
+        self.backfill(checker, 8, 9, 10)
+        self.assertEqual([uid for uid, _ in self.sent], [AGENT_DISCORD, OWNER])
+        for _, text in self.sent:
+            self.assertIn("12/8", text)
+            self.assertNotIn("12/10", text)
+
+    def test_nightly_run_does_not_repeat_a_backfilled_day(self):
+        checker = self.backfill_checker()
+        self.backfill(checker, 8, 9, 10)
+        self.sent.clear()
+        self.run_check(checker)
+        self.assertEqual(self.sent, [])
+
+    def test_failed_backfill_dm_is_reported_and_can_be_retried(self):
+        self.backfill(self.backfill_checker(dm_fails={AGENT_DISCORD}), 8, 9, 10)
+        self.assertIn("- Alex Agent (DM failed)", self.sent[-1][1])
+        self.sent.clear()
+        self.backfill(self.backfill_checker(), 8, 9, 10)
+        self.assertEqual([uid for uid, _ in self.sent], [AGENT_DISCORD])
+
+    def test_dry_run_backfill_goes_only_to_dry_run_user(self):
+        env = {"DRY_RUN_ALERTS": "true", "DRY_RUN_ALERTS_USER_ID": str(DRY_USER), "WIW_CHECKS_SUMMARY_CHANNEL_ID": "900"}
+        self.backfill(self.backfill_checker(env), 8, 9, 10)
+        self.assertEqual([uid for uid, _ in self.sent], [DRY_USER, DRY_USER])
+        self.assertEqual(self.posted, [])
+
+    def test_backfill_preview_sends_nothing(self):
+        days = [datetime.date(2026, 12, d) for d in (8, 9, 10)]
+        text = asyncio.run(self.backfill_checker().preview_backfill(days, now=NOW))
+        self.assertIn("- Alex Agent: 12/8", text)
+        self.assertEqual((self.sent, self.posted), ([], []))
+
     def test_payroll_report_covers_period_and_all_locations(self):
         checker = self.make({"DRY_RUN_ALERTS": "false"})
         checker.wiw.list_times = AsyncMock(return_value=[entry("14:00", None, user=7), entry("09:00", None, loc=FN, user=8)])

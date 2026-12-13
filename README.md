@@ -115,7 +115,7 @@ Settings: `WIW_CHECKS_ENABLED=true` turns the check on. It also needs the weekly
 
 Admins can run `/paycheck` to post, in the channel where it is run, a payroll check of the two whole weeks (Monday to Sunday) before the current week's Monday: everything the reminders would still flag on each day, at every location except those named in `WIW_PAYCHECK_EXCLUDE_LOCATION` (default `Admin`; Fashion Nova is included), plus timesheet adjustment requests still Pending.
 
-Admins can run `/wiw_check` to see a private preview, or `/wiw_check send:true` to run it now, for example after the bot was down at 3:00. `day` defaults to yesterday and takes one date (`2026-12-07`), a comma list (`2026-12-07,2026-12-09`), or a range (`2026-12-07..2026-12-11`), up to 31 days. Only days that have ended can be checked. A day already sent is not sent again.
+Admins can run `/wiw_check` to see a private preview, or `/wiw_check send:true` to run it now, for example after the bot was down at 3:00. `day` defaults to yesterday and takes one date (`2026-12-07`), a comma list (`2026-12-07,2026-12-09`), or a range (`2026-12-07..2026-12-11`), up to 31 days. Only days that have ended can be checked. A day already sent is not sent again. With several days, `send:true` sends each person one DM listing all their dates and posts one combined summary; dates a person was already messaged about are left out.
 
 ## Agent forms
 

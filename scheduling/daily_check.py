@@ -234,6 +234,30 @@ def agent_message(day: date, issues: list[Issue], today: date | None = None) -> 
     return "\n".join(lines)
 
 
+# The same problems as CATEGORIES, worded for a DM that lists several dates.
+DATED_LINES = {
+    "unscheduled": "You worked without a scheduled shift on {dates}.",
+    "open": "You did not clock out on {dates}.",
+    "over": "You worked more than scheduled on {dates}.",
+    "missed": "You didn't clock in on {dates}. Submit a request for these only if you forgot to clock in.",
+    "wrong": "You clocked into the wrong schedule on {dates}.",
+}
+
+
+def backfill_message(issues_by_day: dict[date, list[Issue]]) -> str:
+    """One DM covering all of a person's days: a line per kind of problem with its dates (m/d)."""
+    def md(day):
+        return f"{day.month}/{day.day}"
+    days = sorted(issues_by_day)
+    span = md(days[0]) if len(days) == 1 else f"{md(days[0])} – {md(days[-1])}"
+    lines = [f"**When I Work timesheet check for {span}**"]
+    for key, _, _ in CATEGORIES:
+        dates = [md(d) for d in days if any(category(i) == key for i in issues_by_day[d])]
+        if dates:
+            lines.append(f"- {DATED_LINES[key].format(dates=', '.join(dates))}")
+    return "\n".join(lines) + f"\n{REQUEST}, one for each date."
+
+
 def summary_message(day: date, rows: list[tuple[str, str, list[Issue], list[Issue]]]) -> str:
     """rows: (person name, delivery status, issues still open, issues an adjustment request already covers)."""
     if not rows:

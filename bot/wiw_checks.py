@@ -17,8 +17,8 @@ from bot.shift_releases import split_message
 from database.database import (audit, emergency_releases, get_verified_by_email, mark_wiw_check_sent,
                                pending_adjustments, timesheet_adjustments, wiw_check_was_sent)
 from integrations.google_sheets import field, truthy
-from scheduling.daily_check import (CATEGORIES, SUBMITTED, agent_message, category, covered, day_label, day_window,
-                                    find_issues, released, summary_message, to_shifts)
+from scheduling.daily_check import (CATEGORIES, SUBMITTED, agent_message, backfill_message, category, covered, day_label,
+                                    day_window, find_issues, released, summary_message, to_shifts)
 from scheduling.time import TZ
 
 log = logging.getLogger(__name__)
@@ -271,6 +271,73 @@ class WiwDailyCheck:
             return (f"Checked {d}: {len(rows)} flagged, {sent} DM(s) sent, {failed} failed"
                     f"{' (dry run)' if self.dry_run else ''}.")
 
+    async def _rows_by_day(self, days, now):
+        """day -> _rows() for several days, from one When I Work fetch when they fall within MAX_DAYS."""
+        if (days[-1] - days[0]).days >= MAX_DAYS:
+            return {day: await self._rows(day, now) for day in days}
+        data = await self.fetch(days[0], days[-1])
+        ids = await asyncio.to_thread(self.discord_ids)
+        excluded = self.excluded_ids(data["locations"])
+        return {day: await self._rows(day, now, data, excluded, ids) for day in days}
+
+    async def preview_backfill(self, days, now=None):
+        """The combined summary run_backfill would post, without sending or recording anything."""
+        by_day = await self._rows_by_day(days, now or datetime.datetime.now(TZ))
+        people = _by_person(by_day)
+        unlinked = {p["name"]: "no Discord link" for p in people.values() if p["open"] and p["discord_id"] is None}
+        return backfill_summary(days, people.values(), unlinked)
+
+    async def run_backfill(self, days, by, now=None):
+        """Check several days and send each person ONE DM covering all their dates, plus one combined summary.
+        Dates a person was already messaged about, and days already summarised, are left out."""
+        async with self._lock:
+            if self.dry_run and not self.dry_run_user_id:
+                return "Not run: DRY_RUN_ALERTS is on but DRY_RUN_ALERTS_USER_ID is not set."
+            span = f"{days[0]}..{days[-1]} ({len(days)} days)"
+            try:
+                by_day = await self._rows_by_day(days, now or datetime.datetime.now(TZ))
+            except Exception as exc:
+                log.exception("WIW backfill %s failed", span)
+                audit(None, None, "WIW_CHECK_FAILED", f"Backfill={span}; by={by}; {type(exc).__name__}: {exc}"[:300])
+                return f"Failed, nothing sent: {type(exc).__name__}. Details are in the bot log."
+
+            prefix = "dry:" if self.dry_run else ""
+            people, undelivered, sent, failed = _by_person(by_day), {}, 0, 0
+            for wiw_id, person in people.items():
+                key = f"{prefix}agent:{wiw_id}"
+                todo = {d: found for d, found in person["open"].items() if not wiw_check_was_sent(d.isoformat(), key)}
+                if not todo:
+                    continue
+                if person["discord_id"] is None:
+                    undelivered[person["name"]] = "no Discord link"
+                    continue
+                text, target = backfill_message(todo), person["discord_id"]
+                if self.dry_run:
+                    text, target = f"[DRY RUN] would DM {person['name']}\n{text}", self.dry_run_user_id
+                if await self._dm(target, text):
+                    sent += 1
+                    for d in todo:
+                        mark_wiw_check_sent(d.isoformat(), key)
+                else:
+                    failed += 1
+                    undelivered[person["name"]] = "DM failed"
+                    audit(person["discord_id"], None, "WIW_CHECK_DM_FAILED", f"Backfill={span}; dry_run={self.dry_run}")
+
+            fresh = [d for d in days if not wiw_check_was_sent(d.isoformat(), f"{prefix}summary")]
+            note = "no summary: every day already had one"
+            if fresh:
+                summary = backfill_summary(fresh, _by_person({d: by_day[d] for d in fresh}).values(), undelivered)
+                if await self._send_summary(f"[DRY RUN]\n{summary}" if self.dry_run else summary):
+                    note = "1 summary"
+                    for d in fresh:
+                        mark_wiw_check_sent(d.isoformat(), f"{prefix}summary")
+                else:
+                    note = "the summary could not be sent"
+            audit(None, None, "WIW_CHECK_RAN", f"Backfill={span}; by={by}; flagged={len(people)}; sent={sent}; "
+                                               f"failed={failed}; dry_run={self.dry_run}")
+            return (f"Checked {span}: {len(people)} people flagged, {sent} DM(s) sent (one per person), {failed} failed, "
+                    f"{note}{' (dry run)' if self.dry_run else ''}.")
+
     # Fires daily at 3:00 New York time (DST-aware) and checks the day before.
     @tasks.loop(time=SEND_AT)
     async def loop(self):
@@ -308,6 +375,43 @@ PAYCHECK_HEADINGS = {
 
 def _md(day):
     return f"{day.month}/{day.day}"
+
+
+def _by_person(by_day):
+    """day -> _rows() turned into wiw id -> name, Discord id, and day -> issues still open / already covered."""
+    people = {}
+    for day, rows in by_day.items():
+        for wiw_id, name, discord_id, found, done in rows:
+            person = people.setdefault(wiw_id, {"name": name, "discord_id": discord_id, "open": {}, "covered": {}})
+            if found:
+                person["open"][day] = found
+            if done:
+                person["covered"][day] = done
+    return people
+
+
+def _days_title(days):
+    span = _md(days[0]) if len(days) == 1 else f"{_md(days[0])} – {_md(days[-1])}"
+    return f"**When I Work timesheet check for {span}**"
+
+
+def backfill_summary(days, people, undelivered):
+    """One summary for several days: names by kind of problem, each with their dates."""
+    sections = [(heading, [(p["name"], [d for d, found in p["open"].items() if any(category(i) == key for i in found)])
+                           for p in people]) for key, heading, _ in CATEGORIES]
+    sections.append(("Adjustment already submitted", [(p["name"], list(p["covered"])) for p in people]))
+    lines = [_days_title(days)]
+    for heading, entries in sections:
+        entries = sorted(((n, sorted(dates)) for n, dates in entries if dates), key=lambda e: e[0].lower())
+        if entries:
+            lines.append(f"\n__{heading}__")
+            lines += [f"- {name}: {', '.join(_md(d) for d in dates)}" for name, dates in entries]
+    if len(lines) == 1:
+        lines.append("Nobody flagged.")
+    if undelivered:
+        lines.append("\n__Not DMed__")
+        lines += [f"- {name} ({why})" for name, why in sorted(undelivered.items(), key=lambda e: e[0].lower())]
+    return "\n".join(lines)
 
 
 def short_names(full_names):
@@ -393,20 +497,20 @@ def register_wiw_checks(bot, checker):
             await interaction.followup.send(days, ephemeral=True)
             return
         if send:
-            results = [await checker.run(d, by=str(interaction.user.id)) for d in days]
-            for part in split_message("\n".join(results + [checker.mode_line()])):
-                await interaction.followup.send(part, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+            by = str(interaction.user.id)
+            result = await (checker.run(days[0], by=by) if len(days) == 1 else checker.run_backfill(days, by=by))
+            await interaction.followup.send(f"{result}\n{checker.mode_line()}", ephemeral=True,
+                                            allowed_mentions=discord.AllowedMentions.none())
             return
         await interaction.followup.send(f"Preview of {len(days)} day(s), nothing sent. {checker.mode_line()}",
                                         ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
-        for d in days:
-            try:
-                text = await checker.preview(d)
-            except Exception as exc:
-                log.exception("WIW check preview failed")
-                text = f"Preview for {d} failed: {type(exc).__name__}"
-            for part in split_message(text):
-                await interaction.followup.send(part, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+        try:
+            text = await (checker.preview(days[0]) if len(days) == 1 else checker.preview_backfill(days))
+        except Exception as exc:
+            log.exception("WIW check preview failed")
+            text = f"Preview failed: {type(exc).__name__}"
+        for part in split_message(text):
+            await interaction.followup.send(part, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
     @bot.tree.command(name="paycheck", description="Post the payroll check for the last two whole weeks")
     async def paycheck(interaction: discord.Interaction):
