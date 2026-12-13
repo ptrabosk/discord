@@ -19,8 +19,8 @@ from database.database import (audit, emergency_releases, get_verified_by_email,
                                pending_adjustments, timesheet_adjustments, wiw_check_was_sent)
 from integrations.google_sheets import field, truthy
 from scheduling.daily_check import (CATEGORIES, PENDING, SUBMITTED, agent_message, backfill_message, category,
-                                    covered, day_label, day_window, find_issues, released, summary_message, to_shifts,
-                                    with_links)
+                                    covered, day_label, day_window, find_issues, released, short_names,
+                                    summary_message, to_shifts, with_links)
 from scheduling.time import TZ
 
 log = logging.getLogger(__name__)
@@ -185,7 +185,7 @@ class WiwDailyCheck:
         rows = []
         for wiw_id, found in issues.items():
             person = people.get(wiw_id)
-            name = (person.name or person.email) if person else f"When I Work user {wiw_id}"
+            name = (person.name or person.email) if person else f"WIW#{wiw_id}"
             email = person.email if person else ""
             discord_id = self.lookup(ids, email)
             mine = [(_request_window(r[2], r[3]), r[4] == "Approved", self._card_link(r[5], r[6])) for r in requests
@@ -255,6 +255,7 @@ class WiwDailyCheck:
 
             prefix = "dry:" if self.dry_run else ""
             summary_rows, sent, failed = [], 0, 0
+            shown = short_names(r[1] for r in rows)
             for wiw_id, name, discord_id, found, done in rows:
                 key = f"{prefix}agent:{wiw_id}"
                 if not found:
@@ -267,7 +268,7 @@ class WiwDailyCheck:
                     text = agent_message(day, found, datetime.datetime.now(TZ).date())
                     target = discord_id
                     if self.dry_run:
-                        text, target = f"[DRY RUN] would DM {name}\n{text}", self.dry_run_user_id
+                        text, target = f"[DRY RUN] would DM {shown.get(name.strip(), name)}\n{text}", self.dry_run_user_id
                     if await self._dm(target, text):
                         mark_wiw_check_sent(d, key)
                         status, sent = ("would DM" if self.dry_run else "DM sent"), sent + 1
@@ -319,6 +320,7 @@ class WiwDailyCheck:
 
             prefix = "dry:" if self.dry_run else ""
             people, undelivered, sent, failed = _by_person(by_day), {}, 0, 0
+            shown = short_names(p["name"] for p in people.values())
             for wiw_id, person in people.items():
                 key = f"{prefix}agent:{wiw_id}"
                 todo = {d: found for d, found in person["open"].items() if not wiw_check_was_sent(d.isoformat(), key)}
@@ -329,7 +331,8 @@ class WiwDailyCheck:
                     continue
                 text, target = backfill_message(todo), person["discord_id"]
                 if self.dry_run:
-                    text, target = f"[DRY RUN] would DM {person['name']}\n{text}", self.dry_run_user_id
+                    who = shown.get(person["name"].strip(), person["name"])
+                    text, target = f"[DRY RUN] would DM {who}\n{text}", self.dry_run_user_id
                 if await self._dm(target, text):
                     sent += 1
                     for d in todo:
@@ -414,6 +417,9 @@ def _days_title(days):
 def backfill_summary(days, people, undelivered):
     """One summary for several days: names by kind of problem, each with their dates."""
     people = list(people)
+    shown = short_names([p["name"] for p in people] + list(undelivered))
+    people = [{**p, "name": shown.get(p["name"].strip(), p["name"])} for p in people]
+    undelivered = [(shown.get(n.strip(), n), why) for n, why in undelivered.items()]
     sections = [(heading, [(p["name"], [d for d, found in p["open"].items() if any(category(i) == key for i in found)])
                            for p in people]) for key, heading, _ in CATEGORIES]
     lines = [_days_title(days)]
@@ -433,23 +439,8 @@ def backfill_summary(days, people, undelivered):
         lines.append("Nobody flagged.")
     if undelivered:
         lines.append("\n__Not DMed__")
-        lines += [f"- {name} ({why})" for name, why in sorted(undelivered.items(), key=lambda e: e[0].lower())]
+        lines += [f"- {name} ({why})" for name, why in sorted(undelivered, key=lambda e: e[0].lower())]
     return "\n".join(lines)
-
-
-def short_names(full_names):
-    """Full name -> first name, adding the last initial where two different people share a first name."""
-    full_names = {n.strip() for n in full_names if n and n.strip()}
-    firsts = {}
-    for name in full_names:
-        firsts.setdefault(name.split()[0].lower(), set()).add(name)
-    out = {}
-    for name in full_names:
-        parts = name.split()
-        out[name] = parts[0]
-        if len(firsts[parts[0].lower()]) > 1 and len(parts) > 1:
-            out[name] = f"{parts[0]} {parts[-1][0].upper()}."
-    return out
 
 
 def payroll_message(first, last, flagged, pending):

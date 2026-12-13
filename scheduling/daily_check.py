@@ -271,10 +271,27 @@ def with_links(text: str, issues: list[Issue]) -> str:
     return " ".join([f"[{text}](<{links[0]}>)"] + [f"[{n}](<{url}>)" for n, url in enumerate(links[1:], 2)])
 
 
+def short_names(full_names):
+    """Full name -> first name, adding the last initial where two different people share a first name."""
+    full_names = {n.strip() for n in full_names if n and n.strip()}
+    firsts = {}
+    for name in full_names:
+        firsts.setdefault(name.split()[0].lower(), set()).add(name)
+    out = {}
+    for name in full_names:
+        parts = name.split()
+        out[name] = parts[0]
+        if len(firsts[parts[0].lower()]) > 1 and len(parts) > 1:
+            out[name] = f"{parts[0]} {parts[-1][0].upper()}."
+    return out
+
+
 def summary_message(day: date, rows: list[tuple[str, str, list[Issue], list[Issue]]]) -> str:
     """rows: (person name, delivery status, issues still open, issues a pending adjustment request covers)."""
     if not rows:
         return f"{_title(day)}\nNobody flagged."
+    shown = short_names(r[0] for r in rows)
+    rows = [(shown.get(r[0].strip(), r[0]), *r[1:]) for r in rows]
     lines = [_title(day)]
     for key, heading, _ in CATEGORIES:
         names = sorted({r[0] for r in rows if any(category(i) == key for i in r[2])}, key=str.lower)
