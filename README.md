@@ -168,6 +168,8 @@ The bot creates missing forms tabs when permitted. Existing tabs must have these
   Agent Email, Agent Name, Status, Start Date, End Date, New Location, Reviewed By,
   Reviewed At ET, Reviewed At UTC
 
+Approving a Working Location request DMs the agent that the operations team has reviewed it.
+
 Configure private Discord review channels by numeric ID:
 
 - `WIW_REVIEW_CHANNEL_ID`

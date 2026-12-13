@@ -39,6 +39,11 @@ DEFAULT_FORM_ERROR_CHANNEL_ID = 1550994656966344714
 
 
 
+WORKING_LOCATION_APPROVED = (
+    "The operations team has reviewed your working location submission. Thanks for letting us know!"
+)
+
+
 def is_timesheet(row: dict) -> bool:
     return row["form_type"] == "when_i_work" and row.get("form_subtype") == "timesheet_adjustment"
 
@@ -337,6 +342,8 @@ class FormsService:
                 row,
                 f"Your timesheet adjustment request for {_datetime_label(row['start_time_et'])} has been approved!",
             )
+        if row["form_type"] == "working_location" and new_status == "Approved":
+            await self._dm_requester(row, WORKING_LOCATION_APPROVED)
         await interaction.followup.send(
             f"{row['submission_id']} updated to {new_status}.", ephemeral=True
         )
