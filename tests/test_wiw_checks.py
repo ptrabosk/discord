@@ -180,7 +180,7 @@ class MessageTests(unittest.TestCase):
         issues = check([], [entry("09:00", "10:00")])
         text = agent_message(DAY, issues, today=DAY + datetime.timedelta(days=1))
         self.assertEqual(text, "**When I Work timesheet check for Thu Dec 10, 2026**\n"
-                               "- You worked without a scheduled shift yesterday. Please submit a WIW adjustment request in any "
+                               "- You worked without a scheduled shift yesterday. You can submit a WIW adjustment request in any "
                                "server channel where you have permission to post by running **/workflow**.")
 
     def test_agent_message_joins_kinds_and_dates_older_days(self):
@@ -193,11 +193,11 @@ class MessageTests(unittest.TestCase):
                        [entry("16:00", "18:00", A), entry("19:00", None)])
         text = agent_message(DAY, issues, today=DAY + datetime.timedelta(days=1))
         self.assertEqual(text.split("\n")[1:], [
-            "- You have not clocked out yesterday. Please submit a WIW adjustment request in any server channel where "
+            "- You have not clocked out yesterday. You can submit a WIW adjustment request in any server channel where "
             "you have permission to post by running **/workflow**.",
-            "- You didn't clock in on Thu Dec 10, 2026. Please submit a WIW adjustment request in any server channel "
+            "- You didn't clock in on Thu Dec 10, 2026. You can submit a WIW adjustment request in any server channel "
             "where you have permission to post by running **/workflow** if you forgot to clock in.",
-            "- You clocked into the wrong schedule on Thu Dec 10, 2026. Please submit a WIW adjustment request in any "
+            "- You clocked into the wrong schedule on Thu Dec 10, 2026. You can submit a WIW adjustment request in any "
             "server channel where you have permission to post by running **/workflow**.",
         ])
 
@@ -578,7 +578,7 @@ class RunTests(unittest.TestCase):
             "**When I Work timesheet check for 12/8 – 12/10**",
             "- You did not clock out on 12/10.",
             "- You didn't clock in on 12/8. Submit a request for this shift only if you forgot to clock in.",
-            "Please submit a WIW adjustment request in any server channel where you have permission to post by running "
+            "You can submit a WIW adjustment request in any server channel where you have permission to post by running "
             "**/workflow**, one for each date.",
         ]))])
         self.assertEqual(self.posted, ["\n".join([

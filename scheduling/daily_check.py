@@ -201,7 +201,7 @@ CATEGORIES = (
     ("missed", "Didn't clock in", None),
     ("wrong", "Clocked into the wrong schedule", None),
 )
-REQUEST = ("Please submit a WIW adjustment request in any server channel where you have permission to post by running "
+REQUEST = ("You can submit a WIW adjustment request in any server channel where you have permission to post by running "
            "**/workflow**")
 OWN_LINES = {
     "missed": "You didn't clock in on {date}. " + REQUEST + " if you forgot to clock in.",
