@@ -669,6 +669,28 @@ class RunTests(unittest.TestCase):
         self.assertIn("__Didn't clock in__\n- Alex: 12/8", self.sent[-1][1])
         self.assertIn("__Pending adjustment__\n- Alex: [12/10](<https://discord.com/channels/40/50/101>)", self.sent[-1][1])
 
+    def overnight_checker(self):
+        """Alex missed 10pm 12/9 - 4am 12/10, which the check of 12/10 finds."""
+        checker = self.make({"DRY_RUN_ALERTS": "false"})
+        checker.wiw.list_all_shifts = AsyncMock(return_value=[
+            WiwShift(1, 7, A, "Wed, 09 Dec 2026 22:00:00 -0500", "Thu, 10 Dec 2026 04:00:00 -0500")])
+        checker.wiw.list_times = AsyncMock(return_value=[])
+        return checker
+
+    def test_overnight_shift_shows_its_start_date(self):
+        self.run_check(self.overnight_checker())
+        self.assertIn("- You didn't clock in on Wed Dec 9, 2026.", self.sent[0][1])
+        self.assertIn("- __Didn't clock in__: Alex (12/9)", self.sent[1][1])
+
+    def test_overnight_shift_shows_its_start_date_in_a_backfill(self):
+        checker = self.overnight_checker()
+        self.backfill(checker, 9, 10)
+        self.assertIn("- You didn't clock in on 12/9.", self.sent[0][1])
+        self.assertIn("__Didn't clock in__\n- Alex: 12/9", self.sent[1][1])
+        self.add_adjustment(start="2026-12-09T22:00:00-05:00", end="2026-12-10T04:00:00-05:00")
+        text = asyncio.run(checker.preview_backfill([datetime.date(2026, 12, 10)], now=NOW))
+        self.assertIn("__Pending adjustment__\n- Alex: 12/9", text)
+
     def test_backfill_preview_sends_nothing(self):
         days = [datetime.date(2026, 12, d) for d in (8, 9, 10)]
         text = asyncio.run(self.backfill_checker().preview_backfill(days, now=NOW))

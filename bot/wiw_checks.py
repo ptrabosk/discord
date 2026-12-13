@@ -19,8 +19,8 @@ from database.database import (audit, emergency_releases, get_verified_by_email,
                                pending_adjustments, timesheet_adjustments, wiw_check_was_sent)
 from integrations.google_sheets import field, truthy
 from scheduling.daily_check import (CATEGORIES, CHECK_TIME, PENDING, SUBMITTED, SUMMARY_ONLY, agent_message, backfill_message,
-                                    category, covered, day_label, day_window, find_issues, released, short_names,
-                                    summary_message, to_dm, to_shifts, with_links)
+                                    category, covered, day_label, day_window, find_issues, issue_day, issue_days, md, released,
+                                    short_names, summary_message, to_dm, to_shifts, with_links)
 from scheduling.time import TZ
 
 log = logging.getLogger(__name__)
@@ -399,10 +399,6 @@ PAYCHECK_HEADINGS = {
 }
 
 
-def _md(day):
-    return f"{day.month}/{day.day}"
-
-
 def _by_person(by_day):
     """day -> _rows() turned into wiw id -> name, Discord id, and day -> issues still open / already covered."""
     people = {}
@@ -417,27 +413,30 @@ def _by_person(by_day):
 
 
 def _days_title(days):
-    span = _md(days[0]) if len(days) == 1 else f"{_md(days[0])} – {_md(days[-1])}"
+    span = md(days[0]) if len(days) == 1 else f"{md(days[0])} – {md(days[-1])}"
     return f"**When I Work timesheet check for {span}**"
 
 
 def backfill_summary(days, people, undelivered):
-    """One summary for several days: names by kind of problem, each with their dates."""
+    """One summary for several days: names by kind of problem, each with the dates their shifts start."""
     people = list(people)
     shown = short_names([p["name"] for p in people] + list(undelivered))
     people = [{**p, "name": shown.get(p["name"].strip(), p["name"])} for p in people]
     undelivered = [(shown.get(n.strip(), n), why) for n, why in undelivered.items()]
-    sections = [(heading, [(p["name"], [d for d, found in p["open"].items() if any(category(i) == key for i in found)])
+    sections = [(heading, [(p["name"], issue_days([i for found in p["open"].values() for i in found], key))
                            for p in people]) for key, heading, _ in CATEGORIES]
     lines = [_days_title(days)]
     for heading, entries in sections:
-        entries = sorted(((n, sorted(dates)) for n, dates in entries if dates), key=lambda e: e[0].lower())
+        entries = sorted(((n, dates) for n, dates in entries if dates), key=lambda e: e[0].lower())
         if entries:
             lines.append(f"\n__{heading}__")
-            lines += [f"- {name}: {', '.join(_md(d) for d in dates)}" for name, dates in entries]
+            lines += [f"- {name}: {', '.join(md(d) for d in dates)}" for name, dates in entries]
     entries = []
     for p in sorted(people, key=lambda p: p["name"].lower()):
-        dates = [with_links(_md(d), [i.link for i in issues]) for d, issues in sorted(p["covered"].items()) if issues]
+        links = {}
+        for issue in (i for done in p["covered"].values() for i in done):
+            links.setdefault(issue_day(issue), []).append(issue.link)
+        dates = [with_links(md(d), urls) for d, urls in sorted(links.items())]
         if dates:
             entries.append(f"- {p['name']}: {', '.join(dates)}")
     if entries:
@@ -452,7 +451,7 @@ def backfill_summary(days, people, undelivered):
 
 def payroll_message(first, last, flagged, pending):
     """flagged: category -> person's full name -> dates; pending: full name -> date -> links to the requests' cards."""
-    lines = [f"**Payroll check: {_md(first)} – {_md(last)}**"]
+    lines = [f"**Payroll check: {md(first)} – {md(last)}**"]
     sections = [(PAYCHECK_HEADINGS[key], {name: {d: [] for d in days} for name, days in flagged.get(key, {}).items()})
                 for key, _, _ in CATEGORIES if key in PAYCHECK_HEADINGS]
     sections.append(("Pending adjustment", pending))
@@ -467,7 +466,7 @@ def payroll_message(first, last, flagged, pending):
             for d, links in days.items():
                 dates.setdefault(d, []).extend(links)
         for name in sorted(merged, key=str.lower):
-            lines.append(f"- {name}: {', '.join(with_links(_md(d), links) for d, links in sorted(merged[name].items()))}")
+            lines.append(f"- {name}: {', '.join(with_links(md(d), links) for d, links in sorted(merged[name].items()))}")
     if len(lines) == 1:
         lines.append("Nothing to fix.")
     return "\n".join(lines)

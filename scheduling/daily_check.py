@@ -235,9 +235,23 @@ def category(issue: Issue) -> str:
     return "over" if issue.scheduled_block else "unscheduled"
 
 
+def issue_day(issue: Issue) -> date:
+    """The New York day the issue's shift starts (for unscheduled time, the clock-in): the date people are shown.
+    It is the day before the checked one for a shift that ran past the nightly check (see block_day)."""
+    return (issue.window or (issue.start,))[0].astimezone(TZ).date()
+
+
+def issue_days(issues: list[Issue], key: str) -> list[date]:
+    return sorted({issue_day(i) for i in issues if category(i) == key})
+
+
 def to_dm(issues: list[Issue]) -> list[Issue]:
     """The issues an agent is messaged about: all except working more than scheduled."""
     return [i for i in issues if category(i) != "over"]
+
+
+def md(day: date) -> str:
+    return f"{day.month}/{day.day}"
 
 
 def day_label(day: date) -> str:
@@ -249,16 +263,18 @@ def _title(day: date) -> str:
 
 
 def agent_message(day: date, issues: list[Issue], today: date | None = None) -> str:
-    """The agent's DM: one line for clock-out and hours problems ("yesterday" when it was, else the date), and one
-    line each for a missed clock-in and a wrong schedule."""
-    found = {category(i) for i in issues}
+    """The agent's DM: one line per shift date for clock-out and hours problems ("yesterday" when it was, else the
+    date), and one line each for a missed clock-in and a wrong schedule."""
     lines = [_title(day)]
-    phrases = [phrase for key, _, phrase in CATEGORIES if phrase and key in found]
-    if phrases:
-        when = "yesterday" if today and day == today - timedelta(days=1) else f"on {day_label(day)}"
-        lines.append(f"- You {' and '.join(phrases)} {when}. {REQUEST}.")
-    lines += [f"- {OWN_LINES[key].format(date=day_label(day))}" for key, _, _ in CATEGORIES
-              if key in OWN_LINES and key in found]
+    for d in sorted({issue_day(i) for i in issues}):
+        phrases = [phrase for key, _, phrase in CATEGORIES if phrase and d in issue_days(issues, key)]
+        if phrases:
+            when = "yesterday" if today and d == today - timedelta(days=1) else f"on {day_label(d)}"
+            lines.append(f"- You {' and '.join(phrases)} {when}. {REQUEST}.")
+    for key, _, _ in CATEGORIES:
+        dates = issue_days(issues, key)
+        if key in OWN_LINES and dates:
+            lines.append(f"- {OWN_LINES[key].format(date=' and '.join(day_label(d) for d in dates))}")
     return "\n".join(lines)
 
 
@@ -272,14 +288,13 @@ DATED_LINES = {
 
 
 def backfill_message(issues_by_day: dict[date, list[Issue]]) -> str:
-    """One DM covering all of a person's days: a line per kind of problem with its dates (m/d)."""
-    def md(day):
-        return f"{day.month}/{day.day}"
-    days = sorted(issues_by_day)
+    """One DM covering all of a person's days: a line per kind of problem with the dates (m/d) of its shifts."""
+    issues = [i for found in issues_by_day.values() for i in found]
+    days = sorted({issue_day(i) for i in issues})
     span = md(days[0]) if len(days) == 1 else f"{md(days[0])} – {md(days[-1])}"
     lines = [f"**When I Work timesheet check for {span}**"]
     for key, _, _ in CATEGORIES:
-        dates = [md(d) for d in days if any(category(i) == key for i in issues_by_day[d])]
+        dates = [md(d) for d in issue_days(issues, key)]
         if dates and key in DATED_LINES:
             lines.append(f"- {DATED_LINES[key].format(dates=', '.join(dates))}")
     return "\n".join(lines) + f"\n{REQUEST}, one for each date."
@@ -312,17 +327,22 @@ def short_names(full_names):
 
 
 def summary_message(day: date, rows: list[tuple[str, str, list[Issue], list[Issue]]]) -> str:
-    """rows: (person name, delivery status, issues still open, issues a pending adjustment request covers)."""
+    """rows: (person name, delivery status, issues still open, issues a pending adjustment request covers).
+    A shift that started on another day than `day` has its date after the name."""
+    def dated(name, issues):
+        dates = sorted({issue_day(i) for i in issues})
+        return name if dates == [day] else f"{name} ({', '.join(md(d) for d in dates)})"
     if not rows:
         return f"{_title(day)}\nNobody flagged."
     shown = short_names(r[0] for r in rows)
     rows = [(shown.get(r[0].strip(), r[0]), *r[1:]) for r in rows]
     lines = [_title(day)]
     for key, heading, _ in CATEGORIES:
-        names = sorted({r[0] for r in rows if any(category(i) == key for i in r[2])}, key=str.lower)
+        found = [(r[0], [i for i in r[2] if category(i) == key]) for r in rows]
+        names = sorted({dated(name, issues) for name, issues in found if issues}, key=str.lower)
         if names:
             lines.append(f"- __{heading}__: {', '.join(names)}")
-    names = [with_links(r[0], [i.link for i in r[3]]) for r in sorted(rows, key=lambda r: r[0].lower()) if r[3]]
+    names = [with_links(dated(r[0], r[3]), [i.link for i in r[3]]) for r in sorted(rows, key=lambda r: r[0].lower()) if r[3]]
     if names:
         lines.append(f"- __{PENDING}__: {', '.join(names)}")
     undelivered = sorted((f"{r[0]} ({r[1]})" for r in rows if r[1] not in DELIVERED), key=str.lower)
