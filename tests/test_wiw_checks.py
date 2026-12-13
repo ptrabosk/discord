@@ -201,6 +201,10 @@ class MessageTests(unittest.TestCase):
             "server channel where you have permission to post by running **/workflow**.",
         ])
 
+    def test_backfill_message_for_one_day_has_no_each_date_ending(self):
+        text = backfill_message({DAY: check([shift("09:00", "10:00")], [entry("14:00", None)])})
+        self.assertTrue(text.endswith("by running **/workflow**."), text)
+
     def test_backfill_message_says_these_for_several_missed_days(self):
         missed = check([shift("09:00", "10:00")], [])
         before = [dataclasses.replace(i, window=tuple(t - datetime.timedelta(days=1) for t in i.window)) for i in missed]

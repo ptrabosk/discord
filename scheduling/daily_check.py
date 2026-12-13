@@ -298,7 +298,7 @@ def backfill_message(issues_by_day: dict[date, list[Issue]]) -> str:
         these = "this shift" if len(dates) == 1 else "these"
         if dates and key in DATED_LINES:
             lines.append(f"- {DATED_LINES[key].format(dates=', '.join(dates), these=these)}")
-    return "\n".join(lines) + f"\n{REQUEST}, one for each date."
+    return "\n".join(lines) + f"\n{REQUEST}{', one for each date' if len(days) > 1 else ''}."
 
 
 PENDING = "Pending adjustment"  # heading for issues a request still waiting for review covers
