@@ -20,6 +20,7 @@ from scheduling.time import TZ
 from scheduling.wiw import WiwShift, WiwTime
 
 GRACE = timedelta(minutes=15)
+CHECK_TIME = time(3, 0)  # New York; when the nightly check looks at the day before
 
 
 @dataclass(frozen=True)
@@ -95,12 +96,15 @@ def _overlap(entry: WiwTime, block: Block, now: datetime) -> timedelta:
 
 
 def assign_entries(blocks: list[Block], entries: list[WiwTime], now: datetime) -> list[WiwTime]:
-    """Attach each entry to its best same-location block; return the entries that fit no block."""
+    """Attach each entry to the same-location block it overlaps most, or, with no clock-out, the one starting nearest
+    its clock-in (its length is unknown); return the entries that fit no block."""
     unscheduled = []
     for entry in sorted(entries, key=lambda e: e.start):
         candidates = [(b, _overlap(entry, b, now)) for b in blocks if b.location_id == entry.location_id]
         candidates = [(b, o) for b, o in candidates if o > timedelta(0)]
-        if candidates:
+        if candidates and entry.end is None:
+            min((b for b, _ in candidates), key=lambda b: abs(b.start - entry.start)).entries.append(entry)
+        elif candidates:
             max(candidates, key=lambda c: c[1])[0].entries.append(entry)
         else:
             unscheduled.append(entry)
@@ -126,17 +130,29 @@ def _check(location_id, start, end, scheduled, entries, scheduled_block, window,
     return []
 
 
+def block_day(block: Block, overnight_to_next_day: bool) -> date:
+    """The New York day a block is checked under: the day it starts. With `overnight_to_next_day`, a block that is
+    not over in time for the next morning's CHECK_TIME run goes to the next day, whose run sees it finished."""
+    day = block.start.astimezone(TZ).date()
+    morning = datetime.combine(day + timedelta(days=1), CHECK_TIME, tzinfo=TZ)
+    return day + timedelta(days=1) if overnight_to_next_day and block.end + GRACE > morning else day
+
+
 def find_issues(day: date, shifts: list[Shift], times: list[WiwTime], excluded_location_ids: set[int],
-                now: datetime, time_off: list[tuple[int, datetime, datetime]] = ()) -> dict[int, list[Issue]]:
+                now: datetime, time_off: list[tuple[int, datetime, datetime]] = (),
+                overnight_to_next_day: bool = True) -> dict[int, list[Issue]]:
     """Problems per When I Work user id for `day` (New York); people without problems are left out.
+    `shifts` and `times` should also hold the day before and after, so that shifts touching at midnight (8p-12a and
+    12a-4a) are one block and one clock-in can cover both. A block that is not over yet is not checked.
     A block that overlaps the person's approved time off (`time_off`: user id, start, end) is never "didn't clock in"."""
     lo, hi = day_window(day)
+    near_lo, near_hi = lo - timedelta(days=1), hi + timedelta(days=1)
     shifts_by_user, times_by_user = defaultdict(list), defaultdict(list)
     for s in shifts:
-        if lo <= s.start < hi and s.location_id not in excluded_location_ids:
+        if near_lo <= s.start < near_hi and s.location_id not in excluded_location_ids:
             shifts_by_user[s.user_id].append(s)
     for t in times:
-        if lo <= t.start < hi and t.location_id not in excluded_location_ids:
+        if near_lo <= t.start < near_hi and t.location_id not in excluded_location_ids:
             times_by_user[t.user_id].append(t)
 
     issues: dict[int, list[Issue]] = {}
@@ -145,6 +161,7 @@ def find_issues(day: date, shifts: list[Shift], times: list[WiwTime], excluded_l
         blocks = build_blocks(shifts_by_user.get(user_id, []))
         unscheduled = assign_entries(blocks, entries, now)
         found, wrong_blocks = [], []
+        due = {id(b) for b in blocks if block_day(b, overnight_to_next_day) == day and b.end + GRACE <= now}
         for b in blocks:
             if b.entries:
                 continue
@@ -155,14 +172,17 @@ def find_issues(day: date, shifts: list[Shift], times: list[WiwTime], excluded_l
                 continue
             if kind == "wrong":
                 wrong_blocks.append(b)
-            found.append(Issue(kind, b.location_id, b.start, b.end, b.end - b.start, elsewhere, True, (b.start, b.end)))
+            if id(b) in due:
+                found.append(Issue(kind, b.location_id, b.start, b.end, b.end - b.start, elsewhere, True,
+                                   (b.start, b.end)))
         for b in blocks:
-            if b.entries:
+            if b.entries and id(b) in due:
                 found += _check(b.location_id, b.start, b.end, b.end - b.start, b.entries, True, (b.start, b.end),
                                 wrong_blocks)
         by_location = defaultdict(list)
         for e in unscheduled:
-            by_location[e.location_id].append(e)
+            if lo <= e.start < hi:
+                by_location[e.location_id].append(e)
         for location_id, items in by_location.items():
             first = min(e.start for e in items)
             last = max(e.end or e.start for e in items)

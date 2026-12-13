@@ -121,6 +121,42 @@ class RuleTests(unittest.TestCase):
         issues = check([shift("22:00", "23:59")], [e])
         self.assertEqual(issues[0].worked, datetime.timedelta(hours=3))
 
+    def overnight(self, day, end, now, **kw):
+        """8pm-12am on DAY and 12am-4am the next day, with one clock-in at 8pm."""
+        nxt = DAY + datetime.timedelta(days=1)
+        shifts = [Shift(7, A, at("20:00"), at("00:00", nxt)), Shift(7, A, at("00:00", nxt), at("04:00", nxt))]
+        found = find_issues(day, shifts, [WiwTime(9, 7, A, at("20:00"), end)] if end != "none" else [], set(), now, **kw)
+        return [i.kind for i in found.get(7, [])]
+
+    def test_shifts_touching_at_midnight_need_one_clock_in_and_out(self):
+        nxt = DAY + datetime.timedelta(days=1)
+        later = at("03:00", DAY + datetime.timedelta(days=2))
+        for day in (DAY, nxt):
+            for flag in (True, False):
+                self.assertEqual(self.overnight(day, at("04:10", nxt), later, overnight_to_next_day=flag), [])
+
+    def test_overnight_problems_are_reported_once(self):
+        nxt = DAY + datetime.timedelta(days=1)
+        later = at("03:00", DAY + datetime.timedelta(days=2))
+        for end, kind in ((None, "open"), (at("04:30", nxt), "over"), ("none", "missed")):
+            self.assertEqual(self.overnight(DAY, end, later), [])
+            self.assertEqual(self.overnight(nxt, end, later), [kind])
+            # Payroll: under the day the shift starts.
+            self.assertEqual(self.overnight(DAY, end, later, overnight_to_next_day=False), [kind])
+            self.assertEqual(self.overnight(nxt, end, later, overnight_to_next_day=False), [])
+
+    def test_person_still_on_shift_is_not_flagged(self):
+        for flag in (True, False):
+            self.assertEqual(self.overnight(DAY, None, NOW, overnight_to_next_day=flag), [])
+
+    def test_forgotten_clock_out_stays_with_its_own_shift(self):
+        nxt = DAY + datetime.timedelta(days=1)
+        shifts = [shift("14:00", "16:00"), Shift(7, A, at("09:00", nxt), at("17:00", nxt))]
+        times = [entry("14:00", None), WiwTime(9, 7, A, at("09:00", nxt), at("17:00", nxt))]
+        later = at("03:00", DAY + datetime.timedelta(days=2))
+        self.assertEqual([i.kind for i in find_issues(DAY, shifts, times, set(), later)[7]], ["open"])
+        self.assertEqual(find_issues(nxt, shifts, times, set(), later), {})
+
     def test_other_days_are_ignored(self):
         e = WiwTime(3, 7, A, at("23:00", DAY - datetime.timedelta(days=1)), None)
         self.assertEqual(check([], [e]), [])

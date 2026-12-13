@@ -18,16 +18,14 @@ from bot.shift_releases import split_message
 from database.database import (audit, emergency_releases, get_verified_by_email, mark_wiw_check_sent,
                                pending_adjustments, timesheet_adjustments, wiw_check_was_sent)
 from integrations.google_sheets import field, truthy
-from scheduling.daily_check import (CATEGORIES, PENDING, SUBMITTED, agent_message, backfill_message, category,
+from scheduling.daily_check import (CATEGORIES, CHECK_TIME, PENDING, SUBMITTED, agent_message, backfill_message, category,
                                     covered, day_label, day_window, find_issues, released, short_names,
                                     summary_message, to_shifts, with_links)
 from scheduling.time import TZ
 
 log = logging.getLogger(__name__)
 
-SEND_AT = datetime.time(3, 0, tzinfo=TZ)
-# Entries that start late on the day can run past midnight; fetch far enough to see their ends.
-FETCH_PAST_MIDNIGHT = datetime.timedelta(hours=6)
+SEND_AT = CHECK_TIME.replace(tzinfo=TZ)
 EMAIL_COLUMNS = ("Email", "Attentive Email", "Concierge Email")
 # Comma-separated; a location whose name contains any of these is not checked.
 DEFAULT_EXCLUDED = "Fashion Nova, Admin"
@@ -109,13 +107,15 @@ class WiwDailyCheck:
             return False
 
     async def fetch(self, first_day, last_day):
-        """Everything When I Work holds for these New York days, in one round of calls."""
-        lo, hi = day_window(first_day)[0], day_window(last_day)[1]
+        """Everything When I Work holds for these New York days and the day either side (shifts can cross midnight),
+        in one round of calls."""
+        one = datetime.timedelta(days=1)
+        lo, hi = day_window(first_day - one)[0], day_window(last_day + one)[1]
         return {
             "locations": await self.wiw.list_locations(),
             "people": await self.wiw.list_people(),
             "shifts": to_shifts(await self.wiw.list_all_shifts(lo, hi)),
-            "times": await self.wiw.list_times(lo, hi + FETCH_PAST_MIDNIGHT),
+            "times": await self.wiw.list_times(lo, hi),
             "time_off": await self.wiw.list_time_off(lo, hi),
         }
 
@@ -168,14 +168,15 @@ class WiwDailyCheck:
             return None
         return f"https://discord.com/channels/{self.bot.guild_id}/{channel_id}/{message_id}"
 
-    async def _rows(self, day, now, data=None, excluded=None, ids=None):
+    async def _rows(self, day, now, data=None, excluded=None, ids=None, overnight_to_next_day=True):
         """(wiw id, name, Discord id, issues still open, issues a pending request covers) per flagged person. `data`,
         `excluded` and `ids` can be passed in to check many days from one fetch."""
         if data is None:
             _, people, issues = await self.gather(day, now)
         else:
             people = data["people"]
-            issues = find_issues(day, data["shifts"], data["times"], excluded, now, data["time_off"])
+            issues = find_issues(day, data["shifts"], data["times"], excluded, now, data["time_off"],
+                                 overnight_to_next_day)
         if ids is None:
             ids = await asyncio.to_thread(self.discord_ids) if issues else {}
         # A shift can start the evening before and run into the day, so look one day either side.
@@ -220,7 +221,8 @@ class WiwDailyCheck:
         flagged = {key: {} for key, _, _ in CATEGORIES}  # category -> name -> dates
         day = first
         while day <= last:
-            for _, name, _, remaining, _ in await self._rows(day, now, data, excluded, ids):
+            # Payroll goes by the day a shift starts, also for one that ends after the nightly check.
+            for _, name, _, remaining, _ in await self._rows(day, now, data, excluded, ids, False):
                 for issue in remaining:
                     flagged[category(issue)].setdefault(name, []).append(day)
             day += datetime.timedelta(days=1)
